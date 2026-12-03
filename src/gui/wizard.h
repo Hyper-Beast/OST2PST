@@ -16,9 +16,10 @@ enum ControlId {
     kReport,
     kFolder,
     kResume,
-    kLanguage,
+    kMore,
     kGithub,
-    kCoffee
+    kMailArchivePro,
+    kFirstLanguage = 1000
 };
 class Wizard {
   public:
@@ -36,8 +37,7 @@ class Wizard {
          close_ = nullptr, details_ = nullptr, report_ = nullptr, folder_ = nullptr,
          resume_ = nullptr, heading_ = nullptr, label_ = nullptr, note_ = nullptr, phase_ = nullptr,
          progress_ = nullptr, processed_ = nullptr, elapsed_ = nullptr, location_ = nullptr,
-         language_ = nullptr, language_label_ = nullptr, github_ = nullptr, coffee_ = nullptr,
-         intro_ = nullptr;
+         more_ = nullptr, mailarchive_pro_ = nullptr, intro_ = nullptr;
     HWND stat_labels_[3]{}, stat_values_[3]{};
     HFONT body_font_ = nullptr, title_font_ = nullptr, small_font_ = nullptr, value_font_ = nullptr,
           emphasis_font_ = nullptr;
@@ -65,7 +65,8 @@ class Wizard {
     void page(bool focus = true);
     void render_state();
     void render_progress(bool items, int position = 0);
-    void change_language();
+    void show_more();
+    void change_language(size_t index);
     void paint();
     void draw_button(const DRAWITEMSTRUCT& item);
     void draw_source_picker(const DRAWITEMSTRUCT& item);

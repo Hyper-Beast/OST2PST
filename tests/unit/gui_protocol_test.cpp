@@ -77,6 +77,9 @@ int main() {
                                                            {L"es-419", "es"},
                                                            {L"de-AT", "de"},
                                                            {L"ko-KR", "ko"},
+                                                           {L"pt-BR", "pt-BR"},
+                                                           {L"PT_br", "pt-BR"},
+                                                           {L"pt-PT", "pt-BR"},
                                                            {L"ZH_hAnT_hk", "zh-Hant"},
                                                            {L"ru-RU", "en"}})
         check(resolve_locale({tag}) == expected);

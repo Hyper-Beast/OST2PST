@@ -18,10 +18,11 @@ constexpr COLORREF kBackground = RGB(245, 247, 251), kInk = RGB(27, 40, 60),
                    kMuted = RGB(76, 92, 115), kAccent = RGB(39, 83, 194),
                    kLine = RGB(214, 222, 234), kTint = RGB(240, 245, 255);
 constexpr wchar_t kGithubUrl[] = L"https://github.com/Hyper-Beast/OST2PST";
-constexpr wchar_t kCoffeeUrl[] = L"https://ko-fi.com/hyperbeast";
+constexpr wchar_t kMailArchiveProUrl[] = L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG";
 constexpr COLORREF kMetricFill = RGB(247, 249, 253);
+constexpr int kMoreWidth = 88;
 int content_y(int height, int offset) {
-    return height < 560 ? 95 + MulDiv(offset, 78, 100) : 112 + offset;
+    return height < 560 ? 48 + MulDiv(offset, 78, 100) : 56 + offset;
 }
 RECT metric_box(int width, int height, int step, int column) {
     const int col = (width - 128 + 12) / 3;
@@ -186,7 +187,7 @@ bool Wizard::create(HINSTANCE instance, int show) {
     dpi_ = test_dpi_ ? test_dpi_ : GetDpiForSystem();
     window_ = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName,
                               strings_.get(Text::app).c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
-                              CW_USEDEFAULT, px(900), px(660), nullptr, nullptr, instance, this);
+                              CW_USEDEFAULT, px(900), px(612), nullptr, nullptr, instance, this);
     if (!window_)
         return false;
     ShowWindow(window_, show);
@@ -237,8 +238,7 @@ void Wizard::fonts() {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(body_font_), FALSE);
     if (heading_)
         SendMessageW(heading_, WM_SETFONT, reinterpret_cast<WPARAM>(title_font_), FALSE);
-    for (HWND h : {github_, coffee_, language_label_})
-        SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
+    SendMessageW(mailarchive_pro_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     for (auto h : stat_labels_)
         if (h)
             SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
@@ -281,21 +281,11 @@ void Wizard::build_controls() {
     report_ = control(L"BUTTON", strings_.get(Text::report), WS_TABSTOP | BS_OWNERDRAW, kReport);
     folder_ = control(L"BUTTON", strings_.get(Text::folder), WS_TABSTOP | BS_OWNERDRAW, kFolder);
     resume_ = control(L"BUTTON", strings_.get(Text::resume), WS_TABSTOP | BS_OWNERDRAW, kResume);
-    language_label_ = control(L"STATIC", strings_.get(Text::language), SS_RIGHT);
-    language_ = control(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kLanguage);
+    more_ = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, kMore);
     INITCOMMONCONTROLSEX links{sizeof(links), ICC_LINK_CLASS};
     InitCommonControlsEx(&links);
-    github_ = control(WC_LINK, link_start(kGithubUrl) + L"GitHub ↗</a>",
-                      WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX, kGithub);
-    coffee_ = control(WC_LINK, L"", WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX, kCoffee);
-    for (size_t i = 0; i < std::size(kCatalogs); ++i) {
-        const auto& catalog = kCatalogs[i];
-        SendMessageW(language_, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(
-                         catalog.strings[static_cast<size_t>(Text::language_name)].data()));
-        if (catalog.locale == strings_.locale())
-            SendMessageW(language_, CB_SETCURSEL, i, 0);
-    }
+    mailarchive_pro_ =
+        control(WC_LINK, L"", WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX, kMailArchivePro);
     fonts();
     DragAcceptFiles(window_, TRUE);
 }
@@ -308,31 +298,36 @@ void Wizard::layout() {
         MoveWindow(w, px(x), px(y), px(cx), px(cy), TRUE);
     };
     const int left = 64, right = width - 64, content = right - left;
-    place(github_, 180, 25, 72, 23);
-    place(language_label_, width - 358, 29, 140, 24);
-    place(language_, width - 208, 22, 176, 300);
+    place(more_, width - 32 - kMoreWidth, (content_y(height, 0) - 30) / 2, kMoreWidth, 30);
     const bool compact = height < 560;
     const auto y = [&](int offset) { return content_y(height, offset); };
     const bool complete = step_ == 3 && snapshot_.verdict == Verdict::kComplete;
     const int heading_inset = complete ? 52 : 0;
     place(heading_, left + heading_inset, y(22), content - heading_inset, 44);
     place(intro_, left, y(82), content, 24);
-    place(label_, left, y(step_ == 1 ? 130 : 250), content, 24);
     const int browse_width = 160;
+    // Keep a shared store-link area above the action footer on every page.
+    const int promo_y = height - 138;
+    place(mailarchive_pro_, left, promo_y, content, 44);
     if (step_ == 0) {
-        place(browse_, left, y(116), content, compact ? 86 : 110);
-        place(path_, left, y(282), content, compact ? 30 : 36);
+        const int path_height = compact ? 30 : 36;
+        const int path_y = std::min(y(282), promo_y - 36 - path_height);
+        const int label_y = std::min(y(250), path_y - 26);
+        place(browse_, left, y(116), content, std::min(compact ? 86 : 110, label_y - y(116) - 10));
+        place(label_, left, label_y, content, 24);
+        place(path_, left, path_y, content, path_height);
+        place(note_, left, path_y + path_height + 4, content, 22);
         SendMessageW(path_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                      MAKELPARAM(px(8), px(8)));
     } else {
+        place(label_, left, y(130), content, 24);
         place(path_, left, y(164), content - browse_width - 12, 40);
         place(browse_, right - browse_width, y(164), browse_width, 40);
+        place(note_, left, y(226), content, 76);
     }
     place(location_, left, y(compact ? 91 : 84), content, 24);
-    place(note_, left, y(step_ == 1 ? 226 : 332), content, step_ == 0 ? 24 : 76);
     if (step_ == 3)
         place(note_, left, y(241), content, complete ? 28 : compact ? 56 : 72);
-    place(coffee_, left, height - 135, content, 30);
     place(phase_, left, y(97), content, 28);
     place(progress_, left, y(141), content, 8);
     place(processed_, left, y(166), content, 24);
@@ -380,16 +375,13 @@ void Wizard::layout() {
 void Wizard::page(bool focus) {
     auto show = [](HWND w, bool yes) { ShowWindow(w, yes ? SW_SHOW : SW_HIDE); };
     show(heading_, true);
-    show(language_, true);
-    show(language_label_, true);
-    show(github_, true);
+    show(more_, true);
     show(intro_, step_ == 0);
     caption(intro_, strings_.get(Text::source_intro));
-    const bool complete = step_ == 3 && snapshot_.verdict == Verdict::kComplete;
-    show(coffee_, complete);
-    if (complete)
-        caption(coffee_, strings_.format(Text::coffee, link_start(kCoffeeUrl), L"</a>"));
-    caption(language_label_, strings_.get(Text::language));
+    show(mailarchive_pro_, true);
+    caption(mailarchive_pro_,
+            strings_.format(Text::mailarchive_promo, link_start(kMailArchiveProUrl), L"</a>"));
+    caption(more_, strings_.get(Text::more) + L" ▾");
     for (const auto& pair : {std::pair{back_, Text::back},
                              {close_, Text::close},
                              {details_, Text::details},
@@ -456,9 +448,33 @@ void Wizard::page(bool focus) {
                  : step_ == 1 ? path_
                               : primary_);
 }
-void Wizard::change_language() {
-    auto index = SendMessageW(language_, CB_GETCURSEL, 0, 0);
-    if (index == CB_ERR || static_cast<size_t>(index) >= std::size(kCatalogs))
+void Wizard::show_more() {
+    HMENU menu = CreatePopupMenu(), languages = CreatePopupMenu();
+    if (!menu || !languages ||
+        !AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(languages),
+                     strings_.get(Text::language).c_str())) {
+        if (languages)
+            DestroyMenu(languages);
+        if (menu)
+            DestroyMenu(menu);
+        return;
+    }
+    for (size_t i = 0; i < std::size(kCatalogs); ++i) {
+        const auto& catalog = kCatalogs[i];
+        AppendMenuW(languages, MF_STRING | (catalog.locale == strings_.locale() ? MF_CHECKED : 0),
+                    kFirstLanguage + i,
+                    catalog.strings[static_cast<size_t>(Text::language_name)].data());
+    }
+    AppendMenuW(menu, MF_STRING, kGithub, L"GitHub ↗");
+    RECT button;
+    GetWindowRect(more_, &button);
+    TPMPARAMS popup{sizeof(popup), button};
+    TrackPopupMenuEx(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, button.right,
+                     button.bottom, window_, &popup);
+    DestroyMenu(menu); // Also owns the language submenu.
+}
+void Wizard::change_language(size_t index) {
+    if (index >= std::size(kCatalogs))
         return;
     if (step_ == 0)
         source_ = text(path_);
@@ -696,7 +712,13 @@ void Wizard::render_progress(bool items, int position) {
     }
 }
 void Wizard::command(int id) {
-    if (id == kBrowse && step_ < 2)
+    if (id == kMore)
+        show_more();
+    else if (id == kGithub)
+        open_path(kGithubUrl, Text::open_link_error);
+    else if (id >= kFirstLanguage && id < kFirstLanguage + static_cast<int>(std::size(kCatalogs)))
+        change_language(static_cast<size_t>(id - kFirstLanguage));
+    else if (id == kBrowse && step_ < 2)
         browse();
     else if (id == kBack && step_ == 1) {
         output_ = text(path_);
@@ -914,16 +936,13 @@ void Wizard::paint() {
     RECT r;
     GetClientRect(window_, &r);
     FillRect(dc, &r, background_);
-    const bool compact = MulDiv(r.bottom, 96, static_cast<int>(dpi_)) < 560;
     const int saved = SaveDC(dc);
     const auto paper = high_contrast_ ? GetSysColor(COLOR_WINDOW) : RGB(255, 255, 255);
     const auto ink = high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : kInk;
-    RECT header{0, 0, r.right, px(56)};
-    FillRect(dc, &header, white_);
-    RECT card{px(32), px(compact ? 95 : 112), r.right - px(32), r.bottom - px(88)};
-    panel(dc, card, px(18), paper, high_contrast_ ? ink : kLine);
     const int width = MulDiv(r.right, 96, static_cast<int>(dpi_));
     const int height = MulDiv(r.bottom, 96, static_cast<int>(dpi_));
+    RECT card{px(32), px(content_y(height, 0)), r.right - px(32), r.bottom - px(88)};
+    panel(dc, card, px(18), paper, high_contrast_ ? ink : kLine);
     if (step_ >= 2) {
         for (int i = 0; i < 3; ++i) {
             const RECT box = metric_box(width, height, step_, i);
@@ -942,29 +961,18 @@ void Wizard::paint() {
         Polyline(dc, mark, 3);
         SelectObject(dc, old);
         DeleteObject(pen);
-        RECT rule{px(64), r.bottom - px(150), r.right - px(64), r.bottom - px(149)};
-        SetDCBrushColor(dc, high_contrast_ ? ink : kLine);
-        FillRect(dc, &rule, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     }
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, ink);
-    SelectObject(dc, emphasis_font_);
-    auto icon = reinterpret_cast<HICON>(GetClassLongPtrW(window_, GCLP_HICON));
-    DrawIconEx(dc, px(32), px(20), icon, px(30), px(30), 0, nullptr, DI_NORMAL);
-    RECT brand{px(72), px(20), px(157), px(50)};
-    DrawTextW(dc, L"OST2PST", -1, &brand, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    RECT divider{px(162), px(26), px(163), px(45)};
-    FillRect(dc, &divider, GetSysColorBrush(COLOR_3DSHADOW));
     SelectObject(dc, small_font_);
     const Text labels[] = {Text::source, Text::destination, Text::conversion, Text::result};
-    const int col = (r.right - px(64)) / 4;
+    const int col = (r.right - px(64 + kMoreWidth + 16)) / 4;
     for (int i = 0; i < 4; ++i) {
         const int left = px(32) + col * i;
         const COLORREF color = high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT)
                                : i == step_   ? kAccent
                                               : kMuted;
         SetTextColor(dc, color);
-        const int top = px(compact ? 61 : 69);
+        const int top = px((content_y(height, 0) - 23) / 2);
         const bool marked = i <= step_;
         const auto marker = high_contrast_ ? GetSysColor(COLOR_HIGHLIGHT) : kAccent;
         RECT number{left, top, left + px(23), top + px(23)};
@@ -1002,13 +1010,10 @@ bool Wizard::layout_valid() const {
         RECT r;
         GetWindowRect(child, &r);
         MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&r), 2);
-        // A closed combo's window rect includes its drop-down height on some Windows versions.
-        if (child == language_)
-            r.bottom = r.top + px(32);
         if (r.left < 0 || r.top < 0 || r.right > client.right || r.bottom > client.bottom ||
             r.right <= r.left || r.bottom <= r.top)
             return false;
-        if (child == github_ || child == coffee_) {
+        if (child == mailarchive_pro_) {
             SIZE ideal{};
             if (!SendMessageW(child, LM_GETIDEALSIZE, r.right - r.left,
                               reinterpret_cast<LPARAM>(&ideal)) ||
@@ -1090,19 +1095,14 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
                 if (recovery)
                     set_note(Text::recovery);
             }
-        } else if (LOWORD(wp) == kLanguage && HIWORD(wp) == CBN_SELCHANGE)
-            change_language();
-        else if (HIWORD(wp) == BN_CLICKED)
+        } else if (HIWORD(wp) == 0) // Menu selection or BN_CLICKED.
             command(LOWORD(wp));
         return 0;
     case WM_NOTIFY: {
         const auto* notice = reinterpret_cast<const NMHDR*>(lp);
         if (notice->code == NM_CLICK || notice->code == NM_RETURN) {
-            if (notice->hwndFrom == github_)
-                open_path(kGithubUrl, Text::open_link_error);
-            else if (notice->hwndFrom == coffee_ && step_ == 3 &&
-                     snapshot_.verdict == Verdict::kComplete)
-                open_path(kCoffeeUrl, Text::open_link_error);
+            if (notice->hwndFrom == mailarchive_pro_)
+                open_path(kMailArchiveProUrl, Text::open_link_error);
         }
         break;
     }

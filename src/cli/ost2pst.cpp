@@ -24,6 +24,7 @@
 #include "ost2pst/writer/content.h"
 #include "ost2pst/writer/empty_pst.h"
 
+#include "converter.h"
 #include "full_conversion.h"
 #include "read_only.h"
 
@@ -605,7 +606,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
 
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {
+int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
     const wchar_t kDash = static_cast<wchar_t>(45); // the dash that starts an option
     std::wstring input;
     std::wstring output;

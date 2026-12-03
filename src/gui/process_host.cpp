@@ -211,20 +211,12 @@ void ProcessHost::run(std::wstring worker, std::wstring input, std::wstring outp
     }
     finish();
 }
-std::wstring module_directory() {
+std::wstring worker_path() {
     std::wstring path(32768, L'\0');
     const auto count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!count || count == path.size())
         return {};
     path.resize(count);
-    return std::filesystem::path(path).parent_path().wstring();
-}
-std::wstring worker_path() {
-    const auto dir = std::filesystem::path(module_directory());
-    const auto packaged = dir / L"engine" / L"ost2pst.exe";
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(packaged, ec))
-        return packaged.wstring();
-    return (dir / L"ost2pst.exe").wstring();
+    return path;
 }
 } // namespace ost2pst::gui

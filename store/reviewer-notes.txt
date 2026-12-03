@@ -12,13 +12,12 @@ Unicode format, not an Outlook user's mailbox. Extract Example.ost to a writable
    for another run: existing files are intentionally not overwritten.
 
 Restricted capability: runFullTrust. OST2PST is a classic Win32 desktop wizard.
-It launches only its bundled conversion engine (engine/ost2pst.exe) for conversion
+It launches a second instance of its own OST2PST.exe to perform the conversion
 and runs at the current user's privilege level. It needs to read the user-selected
 mailbox and write a PST, sidecar reports and temporary/recovery files. It does not
 need administrator rights, a service or mailbox credentials.
 
-External links: GitHub opens the project page. After a verified complete conversion,
-an optional link opens https://ko-fi.com/hyperbeast in the user's default browser.
-This is voluntary support handled by Ko-fi and its payment provider. No features,
-content or services in the app are exchanged for a tip; the app does not handle
-payment details. Neither website opens automatically.
+External links: GitHub opens the project page. All four wizard pages also link
+to the publisher's separate MailArchive Pro app in the Microsoft Store using
+ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG.
+Both links open only when selected. MailArchive Pro is not required for conversion.

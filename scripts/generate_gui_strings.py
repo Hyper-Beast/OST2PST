@@ -6,7 +6,7 @@ import re
 
 def render(source):
     langs = source['languages']
-    assert set(langs) == {'en','zh-Hans','zh-Hant','ja','fr','it','es','de','ko'} and len(langs) == 9
+    assert langs == ['en','zh-Hans','zh-Hant','ja','fr','it','es','de','ko','pt-BR']
     rows = source['strings']
     assert rows
     for key, values in rows.items():
@@ -35,6 +35,6 @@ if __name__ == '__main__':
     output = root/'resources/gui/strings.h'
     if a.check:
         assert output.read_bytes() == generated.encode('utf-8'), 'Catalog output is stale'
-        print('Nine GUI catalogs and placeholders verified')
+        print('GUI catalogs and placeholders verified')
     else:
         output.write_bytes(generated.encode('utf-8'))

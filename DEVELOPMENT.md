@@ -1,7 +1,7 @@
 # Development guide
 
 This guide consolidates the converter's M1–M7 plan and stable development contracts. It is
-intended for maintainers and their AI assistants. Read [agent.md](agent.md) first; no Trellis
+intended for maintainers and their AI assistants. Read [AGENT.md](AGENT.md) first; no Trellis
 runtime, archived task history or private mailbox is required to build the public source.
 The user-facing scope, benchmark and license status are in [README.md](README.md).
 
@@ -26,7 +26,7 @@ is not promised. RTF/OLE interpretation is outside the reader scope: preserve av
 | `src/{util,ndb,ltp,msg,writer}` | Layer implementations and local internal helpers |
 | `src/cli` | `ost2pst`, `ostinfo`, read-only modes and full orchestration |
 | `src/gui` | Bounded protocol reducer, native process host, localization and wizard |
-| `resources/gui` | Native manifest/icon and generated nine-language catalogs |
+| `resources/gui` | Native manifest/icon and generated language catalogs |
 | `tests/unit` | C++/Python regressions and process/recovery tests |
 | `tests/tools/generate_fixtures.py` | Synthetic NDB fixtures and public MS-PST examples |
 | `tests/tools` | Optional independent reference/content/API/export comparison tools |
@@ -100,9 +100,13 @@ Native visual automation on one Windows host cannot establish compatibility with
 Build with `OST2PST_BUILD_GUI=ON` on Windows. Use `OST2PST_STATIC_RUNTIME=ON` consistently across
 all MSVC targets for the portable package. Generated resources are checked in; application-only
 builds need neither Python nor a GUI framework. `scripts/package_gui.py` refuses existing outputs
-and packages `OST2PST.exe`, `engine/ost2pst.exe`, notices, usage and SHA-256 manifest. Keep the
-two executables together. Updating the worker changes recovery's binary identity.
-For the separately packaged Store desktop app, see [the MSIX release guide](store/README.md).
+and packages the standalone `OST2PST.exe` with project documentation and license files. License and
+third-party notices are embedded in its resources. No arguments opens the wizard; arguments run
+the converter CLI using the normal console subsystem, including redirected streams and exit codes.
+The Windows 11 24H2 console allocation policy avoids creating a console on Explorer launch;
+the wizard detaches on older systems, which can briefly show a console. Updating the combined
+executable changes recovery's binary identity, including when only the UI changed.
+For the separately packaged Store desktop app, see [the MSIX release guide on GitHub](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
 
 `src/gui/protocol.*` owns dependency-free JSON parsing, locale matching, quoting and the typed
 session reducer. `process_host.*` owns subprocesses/pipes and `wizard.*` renders snapshots.
@@ -129,18 +133,19 @@ its mode changes. Item snapshots update the position only when it changes; langu
 not restart the animation or reset the range. Unknown-length phases still use activity, not an
 invented overall percentage, and terminal results stop the animation.
 
-Launch uses explicit module-relative `engine/ost2pst.exe` (sibling fallback in build trees), explicit
-CreateProcessW application path, tested Windows argv quoting and inherited-handle allowlisting.
+Launch passes the running module's absolute path from GetModuleFileNameW to CreateProcessW.
+The child runs the same executable with `--events-json`, tested Windows argv quoting and
+inherited-handle allowlisting. There is no worker file to find or extract.
 Drain stdout/stderr concurrently. Retain only the newest 256 KiB diagnostic tail with a visible
 truncation indication. At most one pending posted notification coalesces snapshots; errors/results
 remain retained. Workers live in an owned kill-on-close job, with no shell/PATH lookup. Stop only
 terminates the owned worker, retains recovery data and waits for exit plus both readers before
 another run. A finished terminal success wins a late Stop. Close confirmation must drain the worker.
 
-Nine embedded catalogs cover English, Simplified/Traditional Chinese, Japanese, French, Italian,
-Spanish, German and Korean. At startup resolve ordered Windows preferred UI languages, not region
+Ten embedded catalogs cover English, Simplified/Traditional Chinese, Japanese, French, Italian,
+Spanish, German, Korean and Brazilian Portuguese. At startup resolve ordered Windows preferred UI languages, not region
 or date settings; explicit Chinese script wins over region, and unsupported/failed detection falls
-back to English. The top combo displays the selected autonym. Switching immediately relocalizes
+back to English. More → Language lists autonyms and marks the current language. Switching immediately relocalizes
 the current page and validation without resetting entered paths, the active run, counts or result.
 Selection is process-local. Edit `resources/gui/catalogs.json`, run `scripts/generate_gui_strings.py`,
 then `--check`. Preserve key/placeholder parity. Do not hand-edit generated `strings.h`.
@@ -149,14 +154,16 @@ The four native pages use system UI fonts for the selected language, standard fi
 manifest, scaled fonts/reflow and Windows high-contrast colors. Result actions share one footer
 baseline. Existing outputs/reports are protected and reserved destination filenames are rejected.
 Keep implementation diagnostics behind Details; the main conversion flow uses formal short labels.
-The source picker accepts one dropped file and retains an editable path. The header GitHub link is
-available on every page. The optional Ko-fi link appears only on a reconciled complete result,
-never on partial, failed or stopped runs. Links open fixed HTTPS destinations only on activation.
+The source picker accepts one dropped file and retains an editable path. The More menu beside the
+step indicator offers language selection and the GitHub link on every page. All four pages show
+the localized MailArchive Pro promotion above the action footer. Its fixed
+`ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG` link opens the Microsoft Store on activation;
+the GitHub link opens its fixed HTTPS destination on activation.
 
 Run `ctest -R gui_ --output-on-failure` after GUI changes. Protocol tests cover adversarial parsing,
 result reconciliation and real worker complete/incomplete/failure/resume paths. Native tests use
 synthetic sources, actual dialogs/controls, stop/resume/close races, failure injection, spaced/Unicode
-portable paths, unrelated CWD and all nine languages at 100/150/200% DPI. They save rendered captures
+portable paths, unrelated CWD and all supported languages at 100/150/200% DPI. They save rendered captures
 and verify bounds, localized button fit, language switching and aligned result actions. The palette
 test seam exercises system-color code without changing the user's Windows theme. Review captures;
 automated checks do not prove every OS theme or human usability preference.

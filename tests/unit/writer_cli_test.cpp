@@ -137,9 +137,9 @@ void test_a_missing_directory_leaves_no_file() {
 
 // Usage errors are IO-level failures for this CLI, and none of them may touch the filesystem.
 void test_usage_errors_write_nothing() {
-    const Run no_output = run_cli("");
+    const Run no_output = run_cli("--empty");
     TEST_EQ(static_cast<unsigned long long>(no_output.code),
-            static_cast<unsigned long long>(kExitIo), "no --empty exits 1");
+            static_cast<unsigned long long>(kExitIo), "--empty without a destination exits 1");
     expect_text(no_output, "ost2pst --empty <file>");
     TEST_CHECK(!exists("writer_cli_run.pst"));
 

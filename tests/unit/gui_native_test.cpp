@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "../../src/cli/converter.h"
 #include "../../src/gui/wizard.h"
 
 using namespace ost2pst::gui;
@@ -107,16 +108,41 @@ void drop_file(HWND w, const std::wstring& path) {
     pump();
 }
 void switch_language(HWND w, int index) {
-    HWND combo = GetDlgItem(w, kLanguage);
-    SendMessageW(combo, CB_SETCURSEL, index, 0);
-    SendMessageW(w, WM_COMMAND, MAKEWPARAM(kLanguage, CBN_SELCHANGE),
-                 reinterpret_cast<LPARAM>(combo));
+    SendMessageW(w, WM_COMMAND, kFirstLanguage + index, 0);
     pump();
-    check(caption(combo) == kCatalogs[index].strings[static_cast<size_t>(Text::language_name)],
-          "selector displays current language autonym");
     check(caption(GetDlgItem(w, kClose)) ==
               kCatalogs[index].strings[static_cast<size_t>(Text::close)],
           "current page immediately localized");
+}
+void check_more_menu(HWND w, int selected) {
+    struct Probe {
+        int selected;
+        bool valid = false;
+    } probe{selected};
+    const SUBCLASSPROC inspect = [](HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR,
+                                    DWORD_PTR data) -> LRESULT {
+        if (message == WM_INITMENUPOPUP) {
+            auto& p = *reinterpret_cast<Probe*>(data);
+            HMENU menu = reinterpret_cast<HMENU>(wp), languages = GetSubMenu(menu, 0);
+            p.valid = GetMenuItemID(menu, 1) == kGithub &&
+                      GetMenuItemCount(languages) == static_cast<int>(std::size(kCatalogs));
+            for (int i = 0; p.valid && i < GetMenuItemCount(languages); ++i) {
+                wchar_t label[80]{};
+                GetMenuStringW(languages, i, label, 80, MF_BYPOSITION);
+                p.valid = GetMenuItemID(languages, i) == static_cast<UINT>(kFirstLanguage + i) &&
+                          kCatalogs[i].strings[static_cast<size_t>(Text::language_name)] == label &&
+                          ((GetMenuState(languages, i, MF_BYPOSITION) & MF_CHECKED) != 0) ==
+                              (i == p.selected);
+            }
+            PostMessageW(window, WM_CANCELMODE, 0, 0);
+        }
+        return DefSubclassProc(window, message, wp, lp);
+    };
+    check(SetWindowSubclass(w, inspect, 1, reinterpret_cast<DWORD_PTR>(&probe)) != FALSE,
+          "observe native menu");
+    SendMessageW(GetDlgItem(w, kMore), BM_CLICK, 0, 0);
+    RemoveWindowSubclass(w, inspect, 1);
+    check(probe.valid, "More menu offers GitHub and every language with the current one checked");
 }
 void footer_aligned(HWND w) {
     RECT reference;
@@ -130,7 +156,7 @@ void footer_aligned(HWND w) {
         check(r.top == reference.top && r.bottom == reference.bottom, "result footer one baseline");
     }
 }
-void check_links(HWND w, bool complete) {
+void check_links(HWND w) {
     auto url = [](HWND link) -> std::wstring {
         LITEM item{};
         item.mask = LIF_ITEMINDEX | LIF_URL;
@@ -138,14 +164,18 @@ void check_links(HWND w, bool complete) {
               "native hyperlink target is readable");
         return item.szUrl;
     };
-    HWND github = GetDlgItem(w, kGithub), coffee = GetDlgItem(w, kCoffee);
-    check(IsWindowVisible(github) && url(github) == L"https://github.com/Hyper-Beast/OST2PST",
-          "project repository stays available");
-    check(coffee && (IsWindowVisible(coffee) != FALSE) == complete, "only success offers coffee");
-    if (complete) {
-        check(url(coffee) == L"https://ko-fi.com/hyperbeast", "coffee target on complete result");
-        check(GetFocus() != coffee && LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == kPrimary,
-              "coffee never becomes the default action");
+    HWND promo = GetDlgItem(w, kMailArchivePro);
+    check(IsWindowVisible(GetDlgItem(w, kMore)), "More menu stays available on every page");
+    check(promo && IsWindowVisible(promo), "promo stays visible on every page");
+    check(url(promo) == L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG", "Pro Store link");
+    RECT link;
+    GetWindowRect(promo, &link);
+    for (HWND child = GetWindow(w, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (child == promo || !IsWindowVisible(child))
+            continue;
+        RECT bounds, overlap;
+        GetWindowRect(child, &bounds);
+        check(!IntersectRect(&overlap, &link, &bounds), "promo does not overlap page controls");
     }
 }
 struct ProgressMessages {
@@ -227,7 +257,10 @@ Snapshot run(ProcessHost& host, uint64_t id, const std::wstring& worker,
 }
 } // namespace
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 7)
+    // The wizard under test starts a copy of its own executable in conversion mode.
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--events-json")
+        return ost2pst::cli::run_converter(argc, argv);
+    if (argc != 8)
         return 1;
     try {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -238,6 +271,32 @@ int wmain(int argc, wchar_t** argv) {
         const std::filesystem::path source = argv[3], incomplete = argv[4], long_source = argv[5],
                                     root = argv[6];
         std::filesystem::create_directories(root);
+        // Drive the actual renamed release executable before opening any in-process test wizards.
+        HWND packaged = nullptr;
+        const auto app_pid = std::stoul(argv[7]);
+        check(until([&] {
+                  for (HWND w = nullptr;
+                       (w = FindWindowExW(nullptr, w, L"OST2PST.Wizard", nullptr));) {
+                      DWORD pid = 0;
+                      GetWindowThreadProcessId(w, &pid);
+                      if (pid == app_pid && IsWindowVisible(w)) {
+                          packaged = w;
+                          return true;
+                      }
+                  }
+                  return false;
+              }),
+              "standalone executable opens the wizard without arguments");
+        SendMessageW(GetDlgItem(packaged, kPath), WM_SETTEXT, 0,
+                     reinterpret_cast<LPARAM>(source.c_str()));
+        click(packaged, kPrimary);
+        const auto standalone_output = root / L"standalone.pst";
+        SendMessageW(GetDlgItem(packaged, kPath), WM_SETTEXT, 0,
+                     reinterpret_cast<LPARAM>(standalone_output.c_str()));
+        click(packaged, kPrimary);
+        check(until([&] { return IsWindowVisible(GetDlgItem(packaged, kReport)) != FALSE; }),
+              "standalone wizard converts without a companion executable");
+        SendMessageW(packaged, WM_CLOSE, 0, 0);
         ProcessHost host;
         auto good = run(host, 1, worker, source, root / L"complete.pst");
         check(good.verdict == Verdict::kComplete, "real complete result");
@@ -281,26 +340,24 @@ int wmain(int argc, wchar_t** argv) {
             check(ui.create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "interactive controls");
             HWND w = ui.window();
             pump();
-            check(SendMessageW(GetDlgItem(w, kLanguage), CB_GETCURSEL, 0, 0) == 0,
-                  "unsupported UI language selects English");
-            check(SendMessageW(GetDlgItem(w, kLanguage), CB_GETCOUNT, 0, 0) == 9,
-                  "nine language choices");
+            check_more_menu(w, 0); // Unsupported UI language falls back to English.
             modal_action(w, 0, [&] { click(w, kBrowse); });
             check(!IsWindowEnabled(GetDlgItem(w, kPrimary)),
                   "cancelled picker keeps Next inactive");
-            check_links(w, false);
+            check_links(w);
             drop_file(w, long_source.wstring());
             check(IsWindowEnabled(GetDlgItem(w, kPrimary)) &&
                       LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == kPrimary,
                   "a dropped file activates Next without starting");
-            for (int lang = 0; lang < 9; ++lang) {
+            for (int lang = 0; lang < static_cast<int>(std::size(kCatalogs)); ++lang) {
                 switch_language(w, lang);
                 check(caption(GetDlgItem(w, kPath)) == long_source.wstring(),
                       "source survives switch");
+                check_links(w);
             }
             click(w, kPrimary);
             const auto destination = root / L"ui-stop.pst";
-            check_links(w, false);
+            check_links(w);
             SetWindowTextW(GetDlgItem(w, kPath), (root / L"CON.pst").c_str());
             click(w, kPrimary);
             check(IsWindowVisible(GetDlgItem(w, kBack)) != FALSE,
@@ -310,18 +367,18 @@ int wmain(int argc, wchar_t** argv) {
             check(IsWindowVisible(GetDlgItem(w, kBack)) != FALSE,
                   "existing source destination refused");
             SetWindowTextW(GetDlgItem(w, kPath), destination.c_str());
-            for (int lang = 0; lang < 9; ++lang) {
+            for (int lang = 0; lang < static_cast<int>(std::size(kCatalogs)); ++lang) {
                 switch_language(w, lang);
                 check(caption(GetDlgItem(w, kPath)) == destination.wstring(),
                       "destination survives switch");
             }
             click(w, kPrimary);
             ProgressMessages progress_seen;
-            check_links(w, false);
+            check_links(w);
             HWND progress = progress_control(w);
             SetWindowSubclass(progress, progress_messages, 1,
                               reinterpret_cast<DWORD_PTR>(&progress_seen));
-            for (int lang = 0; lang < 9; ++lang)
+            for (int lang = 0; lang < static_cast<int>(std::size(kCatalogs)); ++lang)
                 switch_language(w, lang);
             check(progress_seen.marquee <= 1 && progress_seen.range <= 1,
                   "language/snapshot refresh must not restart progress animation");
@@ -334,8 +391,8 @@ int wmain(int argc, wchar_t** argv) {
             check(until([&] { return IsWindowVisible(GetDlgItem(w, kResume)) != FALSE; }),
                   "UI stop exposes resume after drain");
             check(!IsWindowVisible(GetDlgItem(w, kReport)), "stopped output is not successful");
-            check_links(w, false);
-            for (int lang = 0; lang < 9; ++lang) {
+            check_links(w);
+            for (int lang = 0; lang < static_cast<int>(std::size(kCatalogs)); ++lang) {
                 switch_language(w, lang);
                 check(IsWindowVisible(GetDlgItem(w, kResume)), "recovery survives language switch");
                 check(ui.layout_valid(), "stopped localized footer layout");
@@ -344,12 +401,12 @@ int wmain(int argc, wchar_t** argv) {
             click(w, kResume);
             check(until([&] { return IsWindowVisible(GetDlgItem(w, kReport)) != FALSE; }, 90000),
                   "UI resumes to authoritative success");
-            check_links(w, true);
+            check_links(w);
             const auto bad = root / L"bad.ost";
             std::ofstream(bad) << "not an OST";
             for (const auto& input : {incomplete, bad}) {
                 click(w, kPrimary);
-                check_links(w, false);
+                check_links(w);
                 SetWindowTextW(GetDlgItem(w, kPath), input.c_str());
                 click(w, kPrimary);
                 SetWindowTextW(GetDlgItem(w, kPath),
@@ -359,7 +416,7 @@ int wmain(int argc, wchar_t** argv) {
                       "incomplete or failed UI result");
                 check((IsWindowVisible(GetDlgItem(w, kReport)) != FALSE) == (input == incomplete),
                       "partial report distinct from failure");
-                check_links(w, false);
+                check_links(w);
             }
             click(w, kPrimary);
             SetWindowTextW(GetDlgItem(w, kPath), long_source.c_str());
@@ -370,18 +427,19 @@ int wmain(int argc, wchar_t** argv) {
             check(until([&] { return !IsWindow(w); }), "confirmed close waits for owned worker");
         }
         unsigned id = 0;
-        for (const auto& lang :
-             {L"en", L"zh-Hans", L"zh-Hant", L"ja", L"fr", L"it", L"es", L"de", L"ko"}) {
+        for (const auto& catalog : kCatalogs) {
+            const auto lang = from_utf8(std::string(catalog.locale));
             for (UINT dpi : {96, 144, 192}) {
                 Wizard ui(Strings({lang}), dpi);
                 check(ui.create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE),
                       "create native wizard");
                 HWND w = ui.window();
                 pump();
-                check(caption(GetDlgItem(w, kLanguage)) == Strings({lang}).get(Text::language_name),
-                      "startup language is selected");
+                if (dpi == 96)
+                    check_more_menu(w, static_cast<int>(&catalog - kCatalogs));
                 const auto stem = std::filesystem::path(lang).string() + "-" + std::to_string(dpi);
                 check(ui.layout_valid(), "source layout");
+                check_links(w);
                 screenshot(w, root / (stem + "-source.bmp"));
                 check(GetNextDlgTabItem(w, nullptr, FALSE) == GetDlgItem(w, kBrowse) &&
                           LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == kBrowse,
@@ -391,14 +449,14 @@ int wmain(int argc, wchar_t** argv) {
                 click(w, kPrimary);
                 check(IsWindowVisible(GetDlgItem(w, kBack)), "source to destination");
                 check(ui.layout_valid(), "destination layout");
+                check_links(w);
                 screenshot(w, root / (stem + "-destination.bmp"));
                 auto output = root / (L"ui-" + std::to_wstring(++id) + L".pst");
                 SetWindowTextW(GetDlgItem(w, kPath), output.c_str());
                 click(w, kPrimary);
                 check(ui.layout_valid(), "progress layout");
+                check_links(w);
                 screenshot(w, root / (stem + "-progress.bmp"));
-                // The GUI resolves the sibling worker next to this test, staged by the test
-                // launcher.
                 check(until([&] { return IsWindowVisible(GetDlgItem(w, kDetails)) != FALSE; }),
                       "native UI result");
                 check(IsWindowVisible(GetDlgItem(w, kReport)) != FALSE,
@@ -407,19 +465,24 @@ int wmain(int argc, wchar_t** argv) {
                 if (!ui.layout_valid())
                     std::fprintf(stderr, "Layout case %s\n", stem.c_str());
                 check(ui.layout_valid(), "result layout");
+                check_links(w);
                 footer_aligned(w);
                 SetWindowPos(w, nullptr, 0, 0, MulDiv(900, dpi, 96), MulDiv(540, dpi, 96),
                              SWP_NOMOVE | SWP_NOZORDER);
-                for (int selected = 0; selected < 9; ++selected) {
+                for (int selected = 0; selected < static_cast<int>(std::size(kCatalogs));
+                     ++selected) {
                     switch_language(w, selected);
                     check(IsWindowVisible(GetDlgItem(w, kReport)),
                           "verified result survives switch");
-                    check_links(w, true);
+                    check_links(w);
                     check(ui.layout_valid(), "compact result with language switch");
                     footer_aligned(w);
                 }
                 click(w, kPrimary);
                 check(IsWindowVisible(GetDlgItem(w, kPath)) != FALSE, "another run resets wizard");
+                switch_language(w, static_cast<int>(&catalog - kCatalogs));
+                check_links(w);
+                check(ui.layout_valid(), "compact source promo fits");
                 DestroyWindow(w);
                 pump();
             }
@@ -434,7 +497,7 @@ int wmain(int argc, wchar_t** argv) {
             DestroyWindow(contrast.window());
             pump();
         }
-        std::puts("Native process, recovery and 109 localized/system-palette page captures passed");
+        std::puts("Native process, recovery and localized/system-palette page captures passed");
         CoUninitialize();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

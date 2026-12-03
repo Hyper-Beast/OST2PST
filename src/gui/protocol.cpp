@@ -496,6 +496,8 @@ std::string resolve_locale(const std::vector<std::wstring>& preferred) {
                 return "zh-Hant";
             return "zh-Hans";
         }
+        if (primary == L"pt")
+            return "pt-BR";
         for (auto lang : {L"en", L"ja", L"fr", L"it", L"es", L"de", L"ko"})
             if (primary == lang) {
                 std::string result;

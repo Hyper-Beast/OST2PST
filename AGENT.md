@@ -19,7 +19,7 @@ only auto-load `AGENTS.md` need an explicit instruction to read it.
 - Public interfaces live in `include/ost2pst`; internal helpers stay in their owning source layer.
 - GUI view/process dependencies stay in `src/gui`; reuse the versioned CLI event protocol. Do not
   change format/writer/staging semantics to fix a UI issue. Success requires terminal, exit and report
-  agreement. Preserve paths, run identity and results when changing language. Check all nine locales.
+  agreement. Preserve paths, run identity and results when changing language. Check all supported locales.
 - Use existing `Status`/`Result<T>` and absolute field offsets for corrupt-input diagnostics.
   Propagate failures through library, caller, CLI and report. Output I/O failure is not a corrupt item.
 - Transfer ownership with `Result<T>::take()`; `value()` is const and moving its members can copy.

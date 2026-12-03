@@ -78,3 +78,11 @@ Die App verarbeitet lokal verfügbare Ordner, Nachrichten, Empfänger und Anhän
 지원되는 Outlook OST 파일을 PC에서 새 Unicode PST 파일로 변환합니다. Outlook 설치, 메일 계정 로그인, 파일 업로드 또는 구독이 필요하지 않습니다. 원본 파일과 저장 위치를 선택하고 진행 상황과 결과 보고서를 확인하세요. 기존 출력 파일은 덮어쓰지 않습니다.
 
 로컬에 저장된 폴더, 메시지, 받는 사람 및 첨부 파일을 처리합니다. 다운로드한 적이 없는 콘텐츠는 복구할 수 없습니다. ANSI 또는 암호화된 입력 파일은 지원하지 않습니다.
+
+### Português (Brasil)
+
+Totalmente gratuito, sem limite de conversões. A exportação completa não exige uma atualização paga.
+
+Converta um arquivo OST compatível do Outlook em um novo PST Unicode no seu computador. Não é preciso instalar o Outlook, entrar em uma conta de e-mail, enviar arquivos pela internet nem fazer uma assinatura. Escolha o arquivo de origem e o destino, acompanhe o progresso e consulte o resultado e o relatório da conversão. Arquivos existentes não são sobrescritos.
+
+O aplicativo processa as pastas, mensagens, destinatários e anexos disponíveis localmente. Não é possível recuperar conteúdo que nunca foi baixado. Arquivos ANSI ou criptografados não são compatíveis.

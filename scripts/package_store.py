@@ -46,8 +46,7 @@ def main():
     dest.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         'AppxManifest.xml': manifest,
-        'OST2PST.exe': build / 'Release' / 'ost2pst-gui.exe',
-        'engine/ost2pst.exe': build / 'Release' / 'ost2pst.exe',
+        'OST2PST.exe': build / 'Release' / 'ost2pst.exe',
         'LICENSE': ROOT / 'LICENSE',
         'THIRD_PARTY_NOTICES.txt': ROOT / 'THIRD_PARTY_NOTICES.txt',
         'PRIVACY.md': ROOT / 'PRIVACY.md',

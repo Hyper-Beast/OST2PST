@@ -39,6 +39,5 @@ class ProcessHost {
     void notify();
     void run(std::wstring worker, std::wstring input, std::wstring output, bool resume);
 };
-std::wstring module_directory();
 std::wstring worker_path();
 } // namespace ost2pst::gui

@@ -137,7 +137,7 @@ if(Python3_Interpreter_FOUND)
     target_link_options(gui_native_test PRIVATE /MANIFEST:NO)
     add_executable(gui_failure_worker gui_failure_worker.cpp "${PROJECT_SOURCE_DIR}/src/cli/full_conversion.cpp")
     target_link_libraries(gui_failure_worker PRIVATE ost2pst_cli ost2pst_gui_events psapi)
-    target_link_libraries(gui_native_test PRIVATE ost2pst_gui_native)
+    target_link_libraries(gui_native_test PRIVATE ost2pst_gui_native ost2pst_converter)
     add_dependencies(gui_native_test ost2pst)
     add_test(NAME gui_native_test COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gui_native_test.py"
       --native-test "$<TARGET_FILE:gui_native_test>" --worker "$<TARGET_FILE:ost2pst>"
