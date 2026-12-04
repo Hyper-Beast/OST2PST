@@ -1,5 +1,7 @@
 # OST2PST
 
+**Permanently free: full OST to PST conversion, with no trial quotas, per-folder message limits or paid unlocks.**
+
 **[Get OST2PST on the Microsoft Store](https://apps.microsoft.com/detail/9PK80SGX7K82)**
 
 An offline Windows C++20 converter from Outlook **OST to Unicode PST**. It reads the
@@ -269,3 +271,102 @@ See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for exact sources, compon
 license boundaries. For development, start with [AGENT.md](AGENT.md) and
 [DEVELOPMENT.md](DEVELOPMENT.md). `AGENT.md` is intentionally named as supplied; point your AI
 at it explicitly if it only auto-discovers `AGENTS.md`.
+
+## FAQ
+
+### Is OST2PST permanently free? Are there any conversion or email limits?
+
+**Yes. OST2PST is permanently free, with full conversion and no trial expiration,
+per-folder email quota or paid unlock.** You do not need to buy anything to export all
+supported messages available in your OST, and there is no licensing quota on the number
+of conversions, messages or folders. The source code is [MIT-licensed](LICENSE).
+
+Format compatibility, available disk space and implementation resource limits still apply.
+Free and unlimited conversion does not mean every file size or damaged file is guaranteed to work.
+
+### Can I convert an orphaned OST file without Outlook, Exchange or the original account?
+
+Yes, if the file uses a supported format and contains the data you need. OST2PST reads the
+local OST directly, without Outlook, MAPI, an Exchange server connection or the original
+mail account login. This includes an orphaned OST left after an account or profile is removed.
+
+Only locally cached content can be converted. Mail that was never downloaded, or exists
+only on the server, cannot be recovered from that OST.
+
+### Does OST2PST support modern Unicode OST files from Outlook and Microsoft 365?
+
+OST2PST supports the unencoded Unicode 4 KiB-page OST profile described in
+[Features and scope](#features-and-scope), and writes a new Unicode PST.
+This is the Hyper-Beast C++20 project; ANSI OST input is not supported.
+
+Compatibility depends on the file's actual format and encoding, not just whether it came
+from Outlook 2013, 2016, 2019, 2021 or Microsoft 365. Those product names are not a promise
+that every OST variant is supported. See [Measured results](#measured-results) for recorded
+tests and their limits.
+
+### What does conversion preserve: folders, emails, attachments, contacts and calendars?
+
+OST2PST converts actual folders, normal messages, folder-associated items, recipients,
+attachments and embedded messages, preserving available property and body data.
+Contacts, calendar entries and recurrence data are handled as stored mailbox properties;
+this is not a guarantee that every item type or recurring appointment has been independently
+validated in every Outlook version.
+
+Content that was never cached cannot be recreated. Search definitions are excluded,
+and output store identities and internal structures are regenerated.
+Check the conversion result and reports for unsupported content, source gaps or skipped items.
+
+### Can OST2PST decrypt encrypted OST files or repair a corrupt mailbox?
+
+OST input with a nonzero encoding/encryption field (`bCryptMethod`) is currently refused.
+OST2PST does not provide S/MIME decryption or rights-management unlocking.
+
+It is a converter, not a general mailbox repair tool. Damaged or unsupported structures can
+cause an incomplete result or a refusal. Keep an unchanged source copy and review the reports;
+the existence of an output PST alone does not establish a successful conversion.
+
+### Can OST2PST convert large OST files, such as 20 GB or 50 GB?
+
+A recorded run converted a **26.25 GB OST into a 22.98 GB PST in about 31 minutes 35 seconds**
+on an Intel Core Ultra 5 235U with 16 GB RAM and an SSD. It reported zero skipped or failed
+items and passed internal verification; independent content comparison and Outlook acceptance
+were not recorded for that sample. See [Measured results](#measured-results).
+
+That is evidence for one file, not a guarantee for every 20 GB, 50 GB or larger mailbox.
+Allow space for the output, temporary workspace and recovery data.
+If interrupted, use **Resume** in the wizard or `--resume` with the same source, destination
+and converter version.
+
+### Does OST2PST upload confidential email or modify the original OST?
+
+No. Conversion runs locally, reads the source without modifying it, and requires no internet
+connection or account. OST2PST has no analytics or advertising SDK and does not send mailbox
+data, file paths, reports or usage events to the developer.
+
+The wizard includes a built-in MailArchive Pro promotion; it does not load remote content
+or track views. Store and GitHub pages open only when you select their links.
+Outputs, reports and recovery files may contain sensitive data, so save them in a location
+you control. See the [privacy policy](PRIVACY.md).
+
+### How do I download and convert an OST without building from source?
+
+Install [OST2PST from Microsoft Store](https://apps.microsoft.com/detail/9PK80SGX7K82),
+or open the [latest GitHub Release](https://github.com/Hyper-Beast/OST2PST/releases/latest)
+and download the Windows x64 ZIP from **Assets**, rather than either **Source code** archive.
+
+Extract the ZIP and double-click `OST2PST.exe`. Select your OST, choose a new PST destination,
+then start conversion and review the result. The portable release needs no separate .NET or
+VC++ runtime installation. For automation, the same executable supports command-line use:
+run `OST2PST.exe --help`. See [Download and use the GUI](#download-and-use-the-gui)
+for Windows requirements.
+
+### Do I need MailArchive Pro to convert all my emails? Can I preview mail in OST2PST?
+
+**No purchase or MailArchive Pro installation is required for OST2PST's full conversion.**
+OST2PST is a standalone converter with a wizard and CLI; it does not include an email preview pane.
+
+[MailArchive Pro](https://apps.microsoft.com/detail/9NF5LJNFHJBG) is the developer's separate,
+optional app for previewing, searching and exporting local mail. Its free reader covers the
+first 20 messages in each mail folder; a one-time purchase unlocks all messages for life.
+That reader limit does not apply to OST2PST. Whole-mailbox OST to PST conversion in
+MailArchive Pro is also permanently free and unlimited.
