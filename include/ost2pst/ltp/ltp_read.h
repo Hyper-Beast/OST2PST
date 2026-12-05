@@ -89,6 +89,7 @@ struct LtpReadOptions {
     uint64_t dump_nid = 0;     // dump this NID's properties as well
     bool dump_requested = false;
     FolderWalkOptions folders;
+    bool bounded_mailbox_counts = false;
 };
 
 // Why the reader stopped short of a readable structure. The three classes say different things and

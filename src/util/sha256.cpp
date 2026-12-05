@@ -7,6 +7,11 @@
 #include <vector>
 
 #include "ost2pst/util/file_writer.h"
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+#endif
 
 namespace ost2pst::util {
 namespace {
@@ -139,28 +144,73 @@ std::string sha256_hex(const Sha256Digest& digest) {
 }
 
 namespace {
-template <class File> Result<Sha256Digest> bounded_file_hash(const File& file) {
+template <class File>
+Result<Sha256Digest> bounded_file_hash(const File& file, const HashCheckpoint& checkpoint = {}) {
+    const auto size = file.size();
+    if (size > std::numeric_limits<uint64_t>::max() / 8)
+        return make_error(ErrorKind::kBadField, "SHA256.length", 0, size);
+#ifdef _WIN32
+    struct Native {
+        BCRYPT_HASH_HANDLE handle = nullptr;
+        ~Native() {
+            if (handle)
+                BCryptDestroyHash(handle);
+        }
+    } native;
+    // Same SHA-256 as the portable backend. Fall back only before reading the first byte.
+    BCRYPT_HASH_HANDLE created = nullptr;
+    if (BCRYPT_SUCCESS(
+            BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &created, nullptr, 0, nullptr, 0, 0)))
+        native.handle = created;
+#endif
     Sha256 hash;
-    std::vector<uint8_t> buffer(1024 * 1024);
-    for (uint64_t offset = 0; offset < file.size();) {
-        const size_t count =
-            static_cast<size_t>(std::min<uint64_t>(buffer.size(), file.size() - offset));
+    std::vector<uint8_t> buffer(static_cast<size_t>(std::min<uint64_t>(size, 1u << 20)));
+    for (uint64_t offset = 0;;) {
+        if (checkpoint) {
+            auto status = checkpoint(offset, size);
+            if (!status.ok())
+                return status.error();
+        }
+        if (offset == size)
+            break;
+        const size_t count = static_cast<size_t>(std::min<uint64_t>(buffer.size(), size - offset));
         auto read = file.read_at(offset, buffer.data(), count);
         if (!read.ok())
             return read.error();
-        auto updated = hash.update(ByteView(buffer.data(), count, offset));
-        if (!updated.ok())
-            return updated.error();
+#ifdef _WIN32
+        if (native.handle) {
+            auto status =
+                BCryptHashData(native.handle, buffer.data(), static_cast<ULONG>(count), 0);
+            if (!BCRYPT_SUCCESS(status))
+                return make_error(ErrorKind::kIo, "SHA256.update", offset,
+                                  static_cast<uint32_t>(status));
+        } else
+#endif
+        {
+            auto updated = hash.update(ByteView(buffer.data(), count, offset));
+            if (!updated.ok())
+                return updated.error();
+        }
         offset += count;
     }
+#ifdef _WIN32
+    if (native.handle) {
+        Sha256Digest out{};
+        auto status =
+            BCryptFinishHash(native.handle, out.data(), static_cast<ULONG>(out.size()), 0);
+        if (!BCRYPT_SUCCESS(status))
+            return make_error(ErrorKind::kIo, "SHA256.finish", size, static_cast<uint32_t>(status));
+        return out;
+    }
+#endif
     return hash.digest();
 }
 } // namespace
 
-Result<Sha256Digest> sha256_file(const FileReader& file) {
+Result<Sha256Digest> sha256_file(const FileReader& file, const HashCheckpoint& checkpoint) {
     if (!file.is_open())
         return make_error(ErrorKind::kIo, "SHA256.file", 0, 0, "file is not open");
-    return bounded_file_hash(file);
+    return bounded_file_hash(file, checkpoint);
 }
 
 Result<Sha256Digest> sha256_file(const RandomAccessFile& file) {

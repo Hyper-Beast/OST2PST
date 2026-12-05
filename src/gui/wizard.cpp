@@ -1,4 +1,5 @@
 #include "wizard.h"
+#include "ost2pst/util/conversion_space.h"
 
 #include <algorithm>
 #include <commctrl.h>
@@ -597,6 +598,22 @@ void Wizard::browse() {
     dialog->Release();
 }
 void Wizard::start(bool resume) {
+    bool allow_low_space = false;
+    if (!resume) {
+        std::error_code ec;
+        const auto bytes = std::filesystem::file_size(source_, ec);
+        if (ec) { set_note(Text::invalid_source); return; }
+        auto checked = util::conversion_space(bytes, output_);
+        if (!checked.ok()) { set_note(Text::space_query); return; }
+        const auto room = checked.value();
+        if (room.available < room.suggested) {
+            const auto warning = strings_.format(Text::low_space, byte_size(room.suggested), byte_size(room.available));
+            if (MessageBoxW(window_, warning.c_str(), strings_.get(Text::app).c_str(),
+                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES)
+                return;
+            allow_low_space = true;
+        }
+    }
     running_ = true;
     stopping_ = false;
     snapshot_ = {};
@@ -611,7 +628,7 @@ void Wizard::start(bool resume) {
         caption(h, L"0");
     render_progress(false);
     SetTimer(window_, 1, 1000, nullptr);
-    host_.start(window_, run_id_, worker_path(), source_, output_, resume);
+    host_.start(window_, run_id_, worker_path(), source_, output_, resume, allow_low_space);
 }
 void Wizard::updated() {
     auto s = host_.snapshot();

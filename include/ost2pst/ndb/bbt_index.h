@@ -15,6 +15,7 @@ class BbtIndex {
 public:
     BbtIndex() = default;
     explicit BbtIndex(const std::unordered_map<uint64_t, BbtEntry> &walked);
+    static BbtIndex from_entries(std::vector<BbtEntry> entries);
 
     // [MS-PST] 2.2.2.2: a block BID carries two flag bits, and only the reserved one is cleared before a
     // lookup: "Readers MUST ignore this bit and treat it as zero before looking up the BID from the BBT".
@@ -33,6 +34,7 @@ public:
     const std::vector<BbtEntry> &entries_sorted() const { return sorted_; }
 
 private:
+    void order_entries();
     std::vector<BbtEntry> sorted_;
     uint64_t duplicates_ = 0;
 };

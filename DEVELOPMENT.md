@@ -290,7 +290,7 @@ still caps at 8 GiB; item/folder extraction uses cumulative metadata accounting 
 copy multipliers, at `max(512 MiB, selected workspace ceiling)`, capped at 2 GiB in automatic mode.
 Nested items share that extraction allowance. Very complex parsed content or retained graphs can
 still be refused as unsupported rather than growing memory without bounds. Read-only diagnostics
-retain their separate 256 MiB workspace ceiling. Do not describe any of these numbers as a strict
+use a separate 2 GiB accounting ceiling for `ost2pst --dry-run` and `--verify`. Do not describe any of these numbers as a strict
 whole-process memory guarantee.
 
 Output retains 32 million physical blocks (including generated internal blocks), one million
@@ -425,7 +425,14 @@ Relevant interfaces: `staging_workspace.h`, `staging_journal.h`, `staged_plan.h`
 
 Read-only preflight uses a stable handle: common header prefix/policy → CRC/EOF → NDB → LTP.
 ANSI/WIP must be identified from the common prefix before reading Unicode-only fields. Physical
-EOF must agree with the header. Diagnostic memory ceiling is 256 MiB for probe/index workspace.
+EOF must agree with the header. SM/SO is a content marker, not a page size. Preflight compares
+the validated root page geometry to the known Unicode format version (23 or 36).
+In each diagnostic pass, the block index takes ownership of the
+walker's contiguous entries without retaining a second copy. The 2 GiB accounting limit is charged
+on demand, including the allocation bitmap for the NDB pass. A fresh full conversion checks the
+destination volume for about 2.25 times the source size plus 16 MiB before hashing. The estimate
+is advisory in the wizard; the CLI requires an explicit override to proceed below it. Resume skips
+this initial estimate; all staging and publication I/O errors still propagate.
 
 Dry-run disables payload census and uses full-mode mailbox identity/coverage planning; output is
 optional/display-only. It writes no reports, directories or spools and tests no destination access.

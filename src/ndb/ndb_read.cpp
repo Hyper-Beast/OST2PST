@@ -89,7 +89,7 @@ Result<NdbReadReport> read_ndb(const util::FileReader &file, const NdbReadOption
     }
     report.bbt = bbt.stats();
 
-    BbtIndex index(bbt.bbt_index());
+    auto index = BbtIndex::from_entries(bbt.take_entries());
     counters.bbt_index_entries = index.entries();
     counters.bbt_index_bytes = index.bytes();
     counters.bbt_index_duplicates = index.duplicates();

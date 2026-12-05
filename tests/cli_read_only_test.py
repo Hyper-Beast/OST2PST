@@ -5,6 +5,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+import zlib
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--ost2pst', required=True)
@@ -128,6 +129,44 @@ class CliContract(unittest.TestCase):
                 argv.append(output)
             self.expect(self.run_cli(*argv), 3, 'ROOT.ibFileEof', 'truncated')
         self.expect(self.run_cli(self.source, self.root/'new.pst'), 3, 'ROOT.ibFileEof')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_client_marker_is_independent_of_page_geometry(self):
+        if BUILDER is None:
+            self.skipTest('positive planning requires the synthetic content builder')
+        subprocess.run([BUILDER, str(self.source)], check=True, capture_output=True)
+        data = bytearray(self.source.read_bytes())
+        for version in (23, 36):
+            data[8:10] = b'SO'
+            struct.pack_into('<H', data, 10, version)
+            for offset, length in ((4, 471), (524, 516)):
+                struct.pack_into('<I', data, offset, zlib.crc32(data[8:8+length], 0xffffffff) ^ 0xffffffff)
+            self.source.write_bytes(data)
+            for mode in ('--dry-run', '--verify'):
+                with self.subTest(version=version, mode=mode):
+                    if version == 23:
+                        self.expect(self.run_cli(mode, self.source), 0,
+                                    'DRY-RUN RESULT: planned' if mode == '--dry-run' else 'VERIFY RESULT: clean')
+                    else:
+                        self.expect(self.run_cli(mode, self.source), 3, 'HEADER.wVer', '512-byte pages')
+
+    def test_dense_index_above_old_256_mib_budget(self):
+        if BUILDER is None:
+            self.skipTest('dense index requires the synthetic builder')
+        subprocess.run([BUILDER, str(self.source), '--dense-index'], check=True, timeout=60)
+        for mode, result in (('--verify', 'VERIFY RESULT: clean'), ('--dry-run', 'DRY-RUN RESULT: planned')):
+            with self.subTest(mode=mode):
+                run = subprocess.run([OST2PST, mode, str(self.source)], cwd=self.root,
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn(result, run.stdout)
+
+    def test_low_space_override_only_applies_to_fresh_full_conversion(self):
+        target = self.root / 'out.pst'
+        before = self.snapshot()
+        for other in (['--verify'], ['--dry-run'], ['--resume'], ['--empty'], ['--folder', '0x8022']):
+            self.expect(self.run_cli('--allow-low-space', *other, self.source, target), 1,
+                        'new full conversion only')
         self.assertEqual(self.snapshot(), before)
 
     def test_bad_header_crc_reports_corruption(self):

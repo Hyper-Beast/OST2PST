@@ -353,7 +353,6 @@ struct PageSpec {
         0; // [MS-PST] 2.2.2.7.7.2: an index entry's btkey is the first key of its child
     uint64_t entry_start = 0;
     uint64_t entry_count = 0;
-    std::vector<uint64_t> children;
     uint64_t ib = 0;
     uint64_t bid = 0;
 };
@@ -371,6 +370,7 @@ Result<std::vector<std::vector<PageSpec>>> build_levels(uint8_t ptype, uint8_t c
     const uint8_t index_max =
         static_cast<uint8_t>(ndb::bt_entries_bytes(kProfile) / ndb::kBtEntrySize);
     std::vector<PageSpec> leaves;
+    leaves.reserve(static_cast<size_t>((key_count + leaf_max - 1) / leaf_max));
     for (uint64_t start = 0; start < key_count; start += leaf_max) {
         const uint64_t count = std::min<uint64_t>(leaf_max, key_count - start);
         PageSpec page;
@@ -388,6 +388,7 @@ Result<std::vector<std::vector<PageSpec>>> build_levels(uint8_t ptype, uint8_t c
     while (levels.back().size() > 1) {
         const std::vector<PageSpec>& below = levels.back();
         std::vector<PageSpec> above;
+        above.reserve((below.size() + index_max - 1) / index_max);
         for (uint64_t start = 0; start < below.size(); start += index_max) {
             const uint64_t count = std::min<uint64_t>(index_max, below.size() - start);
             PageSpec page;
@@ -396,9 +397,8 @@ Result<std::vector<std::vector<PageSpec>>> build_levels(uint8_t ptype, uint8_t c
             page.cb_ent = ndb::kBtEntrySize;
             page.c_ent_max = index_max;
             page.first_key = below[start].first_key;
-            for (uint64_t index = 0; index < count; ++index) {
-                page.children.push_back(start + index);
-            }
+            page.entry_start = start;
+            page.entry_count = count;
             above.push_back(std::move(page));
         }
         levels.push_back(std::move(above));
@@ -637,46 +637,8 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
     // The AMap marks one bit per 64-byte allocation unit of the data section that starts at its own
     // offset ([MS-PST] 2.2.2.7.2), including its own page. The bit order is the one the reader
     // measures on a real file (ndb::AMapBitOrder::kMostSignificantFirst); [MS-PST] never states it.
-    std::vector<std::vector<uint8_t>> amap_bits(
-        static_cast<size_t>(regions), std::vector<uint8_t>(ndb::page_data_bytes(kProfile), 0));
     const uint64_t granularity = ndb::block_granularity(kProfile);
-    auto mark_units = [&](uint64_t ib, uint64_t span) {
-        const uint64_t first_unit = ib / granularity;
-        for (uint64_t unit = first_unit; unit < first_unit + span / granularity; ++unit) {
-            const uint64_t region = (unit * granularity - ndb::kPstAmapFirstOffset) / amap_interval;
-            const uint64_t bit = unit - ndb::amap_first_unit(kProfile, ndb::kPstAmapFirstOffset +
-                                                                           region * amap_interval);
-            std::vector<uint8_t>& bits = amap_bits[static_cast<size_t>(region)];
-            bits[static_cast<size_t>(bit / 8)] |= static_cast<uint8_t>(0x80u >> (bit % 8));
-        }
-    };
     const auto fixed_pages = reserved_pages(regions);
-    for (const auto& page : fixed_pages)
-        mark_units(page.ib, page.cb);
-    for (size_t slot = 0; slot < state.blocks.size(); ++slot) {
-        const auto& block = state.blocks[slot];
-        if (!state.blocks.status().ok())
-            return state.blocks.status().error();
-        mark_units(block.ib, block.footprint());
-    }
-    for (PageSpec* page : pages) {
-        mark_units(page->ib, ndb::kPstPageSize);
-    }
-    uint64_t amap_bits_set = 0;
-    for (const std::vector<uint8_t>& bits : amap_bits) {
-        for (const uint8_t byte : bits) {
-            for (uint64_t bit = 0; bit < 8; ++bit) {
-                if ((byte & (1u << bit)) != 0) {
-                    ++amap_bits_set;
-                }
-            }
-        }
-    }
-    // [MS-PST] 2.2.2.5: cbAMapFree is the free space of all AMaps combined; cbPMapFree MUST be 0
-    // for a new PST, which is what an all-ones PMap says ([MS-PST] 2.2.2.7.3: a 0 bit is an
-    // available page).
-    const uint64_t cb_amap_free =
-        (regions * ndb::amap_units(kProfile) - amap_bits_set) * granularity;
 
     StoreImage image;
     // Explicit zero writes back the entire advertised EOF without relying on filesystem-specific
@@ -697,25 +659,97 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
     auto written = write(ndb::kPstDlistOffset, dlist);
     if (!written.ok())
         return written.error();
-    for (const auto& page : fixed_pages) {
-        std::vector<uint8_t> bits(ndb::page_data_bytes(kProfile), 0xFF);
-        if (page.ptype == ndb::kPageTypeAMap) {
-            bits = amap_bits[static_cast<size_t>(page.first_amap)];
-        } else if (page.ptype == ndb::kPageTypeFMap) {
-            // [MS-PST] 2.2.2.7.5.1: each byte is the longest contiguous free
-            // AMap run, capped to one byte. Nonexistent regions offer no space.
-            std::fill(bits.begin(), bits.end(), 0);
-            for (size_t index = 0; index < bits.size() && page.first_amap + index < regions;
-                 ++index) {
-                uint64_t run = 0, longest = 0;
-                for (const auto byte : amap_bits[static_cast<size_t>(page.first_amap + index)]) {
-                    for (unsigned bit = 0; bit < 8; ++bit) {
-                        run = (byte & (0x80u >> bit)) != 0 ? 0 : run + 1;
-                        longest = std::max(longest, run);
+    // Layout assigned offsets in increasing order separately for fixed pages,
+    // blocks and tree pages. Nothing can straddle an AMap page. Consume these
+    // three streams a region at a time rather than holding a bitmap for the
+    // entire PST (over 100 MiB alone at 50 GiB). FMap needs only one byte per region.
+    uint64_t amap_bits_set = 0;
+    std::vector<uint8_t> longest_free(static_cast<size_t>(regions), 0);
+    std::vector<uint8_t> region_bits(ndb::page_data_bytes(kProfile));
+    size_t fixed = 0, block_slot = 0, tree_page = 0;
+    for (size_t region = 0; region < longest_free.size(); ++region) {
+        const uint64_t base = ndb::kPstAmapFirstOffset + region * amap_interval;
+        const uint64_t end = base + amap_interval;
+        std::fill(region_bits.begin(), region_bits.end(), uint8_t{0});
+        auto mark = [&](uint64_t ib, uint64_t span) {
+            if (ib < base || ib >= end || span > end - ib || ib % granularity || span % granularity)
+                return false;
+            auto bit = (ib - base) / granularity;
+            const auto stop = bit + span / granularity;
+            while (bit < stop && bit % 8) {
+                region_bits[bit / 8] |= static_cast<uint8_t>(0x80u >> (bit % 8));
+                ++bit;
+            }
+            if (stop - bit >= 8) {
+                std::fill(region_bits.begin() + bit / 8, region_bits.begin() + stop / 8,
+                          uint8_t{0xff});
+                bit = stop - stop % 8;
+            }
+            while (bit < stop) {
+                region_bits[bit / 8] |= static_cast<uint8_t>(0x80u >> (bit % 8));
+                ++bit;
+            }
+            return true;
+        };
+        while (fixed < fixed_pages.size() && fixed_pages[fixed].ib < end) {
+            const auto& p = fixed_pages[fixed++];
+            if (!mark(p.ib, p.cb))
+                return make_error(ErrorKind::kBadField, "writer.store.amap_layout", p.ib);
+        }
+        while (block_slot < state.blocks.size()) {
+            const auto& b = state.blocks[block_slot];
+            if (!state.blocks.status().ok())
+                return state.blocks.status().error();
+            if (b.ib >= end)
+                break;
+            if (!mark(b.ib, b.footprint()))
+                return make_error(ErrorKind::kBadField, "writer.store.amap_layout", b.ib);
+            ++block_slot;
+        }
+        while (tree_page < pages.size() && pages[tree_page]->ib < end) {
+            const auto ib = pages[tree_page++]->ib;
+            if (!mark(ib, ndb::kPstPageSize))
+                return make_error(ErrorKind::kBadField, "writer.store.amap_layout", ib);
+        }
+        unsigned run = 0, longest = 0;
+        for (const auto byte : region_bits) {
+            if (byte == 0xff) {
+                amap_bits_set += 8;
+                run = 0;
+            } else if (!byte) {
+                run += 8;
+                longest = std::max(longest, run);
+            } else {
+                for (unsigned bit = 0; bit < 8; ++bit) {
+                    if (byte & (0x80u >> bit)) {
+                        ++amap_bits_set;
+                        run = 0;
+                    } else {
+                        longest = std::max(longest, ++run);
                     }
                 }
-                bits[index] = static_cast<uint8_t>(std::min<uint64_t>(longest, UINT8_MAX));
             }
+        }
+        longest_free[region] = static_cast<uint8_t>(std::min<unsigned>(longest, UINT8_MAX));
+        written = write(base, map_page(ndb::kPageTypeAMap, base, region_bits));
+        if (!written.ok())
+            return written.error();
+    }
+    if (fixed != fixed_pages.size() || block_slot != state.blocks.size() ||
+        tree_page != pages.size())
+        return make_error(ErrorKind::kBadField, "writer.store.amap_layout", file_size);
+    const uint64_t cb_amap_free =
+        (regions * ndb::amap_units(kProfile) - amap_bits_set) * granularity;
+    for (const auto& page : fixed_pages) {
+        if (page.ptype == ndb::kPageTypeAMap)
+            continue;
+        std::vector<uint8_t> bits(ndb::page_data_bytes(kProfile), 0xFF);
+        if (page.ptype == ndb::kPageTypeFMap) {
+            // [MS-PST] 2.2.2.7.5.1: each byte is the longest contiguous free
+            // AMap run, capped to one byte. Nonexistent regions offer no space.
+            std::fill(bits.begin(), bits.end(), uint8_t{0});
+            std::copy_n(longest_free.begin() + page.first_amap,
+                        std::min<uint64_t>(bits.size(), regions - page.first_amap), bits.begin());
         }
         // PMaps advertise no free pages (cbPMapFree=0); FPMap bits agree.
         written = write(page.ib, map_page(page.ptype, page.ib, bits));
@@ -792,7 +826,8 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
                 }
             }
         } else {
-            for (uint64_t child : page->children) {
+            for (uint64_t child = page->entry_start; child < page->entry_start + page->entry_count;
+                 ++child) {
                 const PageSpec& below =
                     levels[static_cast<size_t>(page->c_level) - 1][static_cast<size_t>(child)];
                 const uint64_t at = entries.size();

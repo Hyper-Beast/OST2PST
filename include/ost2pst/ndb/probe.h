@@ -24,6 +24,7 @@ struct ProbeOptions {
     // How many BBT-indexed blocks get their trailer and CRC checked. 0 means every indexed block.
     uint64_t max_block_verify = 0;
     AMapBitOrder amap_bit_order = AMapBitOrder::kMostSignificantFirst;
+    bool bounded_mailbox_counts = false;
 };
 
 // Every block the BBT indexes, opened through its own BBTENTRY: footprint, trailer, cb, the OST

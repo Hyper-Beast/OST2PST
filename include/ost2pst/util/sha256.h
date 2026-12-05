@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "ost2pst/util/byte_view.h"
@@ -36,7 +37,8 @@ class Sha256 {
 std::string sha256_hex(const Sha256Digest& digest);
 // Reads through the caller's handle with a fixed-size buffer. Source locking and stability
 // verification belong to the handle owner; hashing alone does not prevent concurrent edits.
-Result<Sha256Digest> sha256_file(const FileReader& file);
+using HashCheckpoint = std::function<Status(uint64_t done, uint64_t total)>;
+Result<Sha256Digest> sha256_file(const FileReader& file, const HashCheckpoint& checkpoint = {});
 Result<Sha256Digest> sha256_file(const RandomAccessFile& file);
 
 } // namespace ost2pst::util

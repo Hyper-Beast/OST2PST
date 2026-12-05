@@ -15,6 +15,7 @@
 #include "ost2pst/msg/mailbox.h"
 #include "ost2pst/ndb/crc.h"
 #include "ost2pst/ndb/probe.h"
+#include "ost2pst/util/diagnostic_limits.h"
 
 namespace ost2pst::cli {
 namespace {
@@ -36,7 +37,8 @@ int inspect(const std::wstring& input, const std::wstring& output, bool dry_run)
         return report_input_error(valid.error());
     {
         ndb::ProbeOptions options;
-        options.workspace_budget = 256 * 1024 * 1024;
+        options.workspace_budget = util::diagnostic_limits::index_accounting;
+        options.bounded_mailbox_counts = true;
         auto probed = ndb::probe_file(file, options);
         if (!probed.ok())
             return report_input_error(probed.error());
@@ -55,7 +57,8 @@ int inspect(const std::wstring& input, const std::wstring& output, bool dry_run)
         }
     }
     ltp::LtpReadOptions options;
-    options.index_workspace_budget = 256 * 1024 * 1024;
+    options.index_workspace_budget = util::diagnostic_limits::index_accounting;
+    options.bounded_mailbox_counts = true;
     options.scan_blocks = !dry_run;
     options.build_folders = !dry_run;
     auto read = ltp::read_ltp(file, options);

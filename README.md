@@ -38,6 +38,12 @@ separate .NET or VC++ runtime installation. The interface follows Windows (Engli
 use **More → Language** to switch. Stop preserves recovery data; use Resume with the same source and destination.
 Close Outlook before copying the OST, or use an immutable copy.
 
+For a new conversion, the wizard checks free space on the destination drive before indexing.
+For a **50 GiB** source it suggests about **112.5 GiB free** for temporary data and the new PST
+combined. Compression, unused pages and duplicate blocks can change actual usage. If space is low,
+choose another drive or confirm to continue. The CLI accepts `--allow-low-space` for a new full
+conversion. Resume reuses the existing staging files and does not repeat this estimate.
+
 ## Features and scope
 
 - Converts actual folders, normal messages, folder-associated items (FAI), recipients,

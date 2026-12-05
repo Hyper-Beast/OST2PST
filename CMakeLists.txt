@@ -30,6 +30,9 @@ add_library(ost2pst_util STATIC
   src/util/sha256.cpp
   src/util/sig.cpp)
 target_include_directories(ost2pst_util PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(WIN32)
+  target_link_libraries(ost2pst_util PUBLIC bcrypt)
+endif()
 
 # ndb: HEADER, ROOT, pages, blocks, allocation maps, B-trees. Format-only layer.
 add_library(ost2pst_ndb STATIC
@@ -111,7 +114,7 @@ if(OST2PST_BUILD_GUI)
   endif()
   enable_language(RC)
   add_library(ost2pst_gui_native STATIC src/gui/process_host.cpp src/gui/localization.cpp src/gui/wizard.cpp)
-  target_link_libraries(ost2pst_gui_native PUBLIC ost2pst_gui_protocol comctl32 ole32 shell32 uuid PRIVATE gdiplus)
+  target_link_libraries(ost2pst_gui_native PUBLIC ost2pst_gui_protocol comctl32 ole32 shell32 uuid PRIVATE gdiplus ost2pst_util)
   target_compile_definitions(ost2pst_gui_native PUBLIC UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   # The console subsystem preserves shell waiting, stdio redirection and exit codes for CLI calls.
   add_executable(ost2pst src/gui/main.cpp resources/gui/app.rc)

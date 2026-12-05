@@ -3,10 +3,12 @@
 #include <string_view>
 #include <array>
 namespace ost2pst::gui {
-enum class Text { more, app, language, language_name, source, destination, conversion, result, source_title, destination_title, conversion_title, source_label, source_intro, drop_title, choose_file, change_file, mailarchive_promo, destination_label, browse, path_hint, open_link_error, next, back, start, stop, stopping, close, another, resume, details, report, folder, complete, incomplete, failed, stopped, processed, normal, fai, skipped, elapsed, count, phase_identity, phase_index, phase_items, phase_folders, phase_assembly, phase_verification, phase_publication, phase_published, invalid_source, invalid_destination, collision, recovery, retained, incomplete_note, confirm_close, worker_missing, protocol_error, unsupported, input_error, operation_error, truncated, copy, step, open_error, size, folders, kSize };
+enum class Text { low_space, space_query, more, app, language, language_name, source, destination, conversion, result, source_title, destination_title, conversion_title, source_label, source_intro, drop_title, choose_file, change_file, mailarchive_promo, destination_label, browse, path_hint, open_link_error, next, back, start, stop, stopping, close, another, resume, details, report, folder, complete, incomplete, failed, stopped, processed, normal, fai, skipped, elapsed, count, phase_identity, phase_index, phase_items, phase_folders, phase_assembly, phase_verification, phase_publication, phase_published, invalid_source, invalid_destination, collision, recovery, retained, incomplete_note, confirm_close, worker_missing, protocol_error, unsupported, input_error, operation_error, truncated, copy, step, open_error, size, folders, kSize };
 struct Catalog { std::string_view locale; std::array<std::wstring_view, static_cast<size_t>(Text::kSize)> strings; };
 inline constexpr Catalog kCatalogs[] = {
     {"en", {
+        L"The temporary files and new PST may need {0}. This drive has {1} available. Continue on this drive?",
+        L"Cannot check free space. Choose an accessible destination.",
         L"More",
         L"OST2PST",
         L"Language",
@@ -77,6 +79,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"Folders",
     }},
     {"zh-Hans", {
+        L"\u4e34\u65f6\u6587\u4ef6\u548c\u65b0 PST \u9884\u8ba1\u5171\u9700 {0}\uff0c\u76ee\u6807\u76d8\u53ef\u7528 {1}\u3002\u4ecd\u8981\u5728\u6b64\u78c1\u76d8\u8f6c\u6362\u5417\uff1f",
+        L"\u65e0\u6cd5\u67e5\u8be2\u53ef\u7528\u7a7a\u95f4\uff0c\u8bf7\u9009\u62e9\u53ef\u8bbf\u95ee\u7684\u76ee\u6807\u4f4d\u7f6e\u3002",
         L"\u66f4\u591a",
         L"OST2PST",
         L"\u8bed\u8a00",
@@ -147,6 +151,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"\u6587\u4ef6\u5939",
     }},
     {"zh-Hant", {
+        L"\u66ab\u5b58\u6a94\u8207\u65b0 PST \u9810\u4f30\u5171\u9700 {0}\uff0c\u76ee\u7684\u78c1\u789f\u53ef\u7528 {1}\u3002\u4ecd\u8981\u5728\u6b64\u78c1\u789f\u8f49\u63db\u55ce\uff1f",
+        L"\u7121\u6cd5\u67e5\u8a62\u53ef\u7528\u7a7a\u9593\uff0c\u8acb\u9078\u64c7\u53ef\u5b58\u53d6\u7684\u76ee\u7684\u5730\u3002",
         L"\u66f4\u591a",
         L"OST2PST",
         L"\u8a9e\u8a00",
@@ -217,6 +223,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"\u8cc7\u6599\u593e",
     }},
     {"ja", {
+        L"\u4e00\u6642\u30d5\u30a1\u30a4\u30eb\u3068\u65b0\u3057\u3044 PST \u306b\u306f\u7d04 {0} \u5fc5\u8981\u3067\u3059\u3002\u7a7a\u304d\u5bb9\u91cf\u306f {1} \u3067\u3059\u3002\u3053\u306e\u30c9\u30e9\u30a4\u30d6\u3067\u7d9a\u884c\u3057\u307e\u3059\u304b\uff1f",
+        L"\u7a7a\u304d\u5bb9\u91cf\u3092\u78ba\u8a8d\u3067\u304d\u307e\u305b\u3093\u3002\u30a2\u30af\u30bb\u30b9\u53ef\u80fd\u306a\u4fdd\u5b58\u5148\u3092\u9078\u3093\u3067\u304f\u3060\u3055\u3044\u3002",
         L"\u305d\u306e\u4ed6",
         L"OST2PST",
         L"\u8a00\u8a9e",
@@ -287,6 +295,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"\u30d5\u30a9\u30eb\u30c0\u30fc",
     }},
     {"fr", {
+        L"Les fichiers temporaires et le nouveau PST peuvent n\u00e9cessiter {0}. Ce lecteur dispose de {1}. Continuer sur ce lecteur ?",
+        L"Impossible de v\u00e9rifier l\u2019espace libre. Choisissez une destination accessible.",
         L"Plus",
         L"OST2PST",
         L"Langue",
@@ -357,6 +367,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"Dossiers",
     }},
     {"it", {
+        L"I file temporanei e il nuovo PST potrebbero richiedere {0}. Su questa unit\u00e0 sono disponibili {1}. Continuare su questa unit\u00e0?",
+        L"Impossibile verificare lo spazio libero. Scegli una destinazione accessibile.",
         L"Altro",
         L"OST2PST",
         L"Lingua",
@@ -427,6 +439,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"Cartelle",
     }},
     {"es", {
+        L"Los archivos temporales y el nuevo PST pueden necesitar {0}. Hay {1} disponibles. \u00bfContinuar en esta unidad?",
+        L"No se puede comprobar el espacio libre. Elige un destino accesible.",
         L"M\u00e1s",
         L"OST2PST",
         L"Idioma",
@@ -497,6 +511,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"Carpetas",
     }},
     {"de", {
+        L"Die tempor\u00e4ren Dateien und die neue PST ben\u00f6tigen voraussichtlich {0}. Auf diesem Laufwerk sind {1} frei. Trotzdem fortfahren?",
+        L"Der freie Speicherplatz l\u00e4sst sich nicht pr\u00fcfen. W\u00e4hlen Sie ein erreichbares Ziel.",
         L"Mehr",
         L"OST2PST",
         L"Sprache",
@@ -567,6 +583,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"Ordner",
     }},
     {"ko", {
+        L"\uc784\uc2dc \ud30c\uc77c\uacfc \uc0c8 PST\uc5d0 \uc57d {0}\uc774 \ud544\uc694\ud569\ub2c8\ub2e4. \uc774 \ub4dc\ub77c\uc774\ube0c\uc758 \uc5ec\uc720 \uacf5\uac04\uc740 {1}\uc785\ub2c8\ub2e4. \uacc4\uc18d\ud558\uc2dc\uaca0\uc2b5\ub2c8\uae4c?",
+        L"\uc5ec\uc720 \uacf5\uac04\uc744 \ud655\uc778\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \uc811\uadfc \uac00\ub2a5\ud55c \ub300\uc0c1\uc744 \uc120\ud0dd\ud558\uc138\uc694.",
         L"\ub354 \ubcf4\uae30",
         L"OST2PST",
         L"\uc5b8\uc5b4",
@@ -637,6 +655,8 @@ inline constexpr Catalog kCatalogs[] = {
         L"\ud3f4\ub354",
     }},
     {"pt-BR", {
+        L"Os arquivos tempor\u00e1rios e o novo PST podem precisar de {0}. H\u00e1 {1} dispon\u00edveis nesta unidade. Continuar nesta unidade?",
+        L"N\u00e3o foi poss\u00edvel verificar o espa\u00e7o livre. Escolha um destino acess\u00edvel.",
         L"Mais",
         L"OST2PST",
         L"Idioma",

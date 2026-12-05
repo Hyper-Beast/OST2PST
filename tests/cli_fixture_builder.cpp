@@ -8,6 +8,24 @@
 #include "ost2pst/writer/content.h"
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring(argv[2]) == L"--dense-index") {
+        namespace writer = ost2pst::writer;
+        auto scaffold = writer::build_scaffold_plan({{u"DenseIndex"}}, {}, 1028, 65537, 32768);
+        if (!scaffold.ok())
+            return 1;
+        auto plan = std::move(scaffold.take().plan);
+        // Empty internal nodes exercise NBT accounting without writing gigabytes of payload.
+        for (uint32_t i = 0; i < 350000; ++i)
+            plan.nodes.push_back({0x01000001u + 32 * i, 0, {}, {}});
+        auto built = writer::write_store(plan);
+        if (!built.ok())
+            return 1;
+        const auto& bytes = built.value().bytes;
+        std::ofstream out(std::filesystem::path(argv[1]), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        return out ? 0 : 1;
+    }
     if (argc != 2 && argc != 4)
         return 1;
     const bool corrupt = argc == 4 && std::wstring(argv[2]) == L"--incomplete";

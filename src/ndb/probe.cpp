@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include "ost2pst/ndb/bbt_index.h"
 #include "ost2pst/ndb/trailer.h"
 #include "ost2pst/util/crc32.h"
 #include "ost2pst/util/sig.h"
@@ -66,7 +67,7 @@ namespace {
 
 // [MS-PST] 2.2.2.7.7.3: BBTENTRY.cb is the raw byte count, so the footprint is cb plus the trailer
 // rounded to the granularity, and the trailer sits flush against the end of that footprint.
-Status verify_blocks(const util::FileReader& file, FileProfile profile, const BTreeWalker& bbt,
+Status verify_blocks(const util::FileReader& file, FileProfile profile, const BbtIndex& bbt,
                      const ProbeOptions& options, ProbeCounters& counters, FailureLog& failures,
                      UnitMap& units) {
     BlockCounters& blocks = counters.blocks;
@@ -74,8 +75,7 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const BT
     const uint64_t granularity = block_granularity(profile);
     std::vector<uint8_t> buffer(static_cast<size_t>(block_max_size(profile)));
 
-    for (const auto& item : bbt.bbt_index()) {
-        const BbtEntry& entry = item.second;
+    for (const auto& entry : bbt.entries_sorted()) {
         ++blocks.indexed;
         if (options.max_block_verify != 0 && blocks.verified >= options.max_block_verify) {
             break;
@@ -372,14 +372,15 @@ Result<ProbeReport> probe_file(const util::FileReader& file, const ProbeOptions&
     FailureLog failures(options.max_failures);
     ProbeCounters& counters = report.counters;
 
-    // [MS-PST] 2.2.2.1 says wMagicClient is "SM"; OST writes "SO". The page layout decides the
-    // profile, so a file whose two signals disagree is worth reporting.
-    const bool magic_says_ost = report.header.w_magic_client[1] == kWMagicClientO;
-    if (magic_says_ost != (report.profile == FileProfile::kOst)) {
-        failures.add(kHeaderOffset + kWMagicClientOffset, "HEADER.wMagicClient",
-                     report.header.w_magic_client[1],
-                     "wMagicClient says " + magic_client_text(report.header) +
-                         " but the page layout says " + file_profile_name(report.profile));
+    // [MS-PST] 2.2.2.1 HEADER; libpff PFF notes "Content types" and "Format types":
+    // SM/SO identifies the client, not the page size. Version 23 uses ordinary Unicode
+    // pages; version 36 uses 4 KiB pages. detect_profile separately validated the root CRC.
+    const auto version = report.header.w_ver;
+    const bool four_k = report.profile == FileProfile::kOst;
+    if ((version == 23 && four_k) || (version == 36 && !four_k)) {
+        failures.add(kHeaderOffset + kWVerOffset, "HEADER.wVer", version,
+                     "format version disagrees with validated " +
+                         std::to_string(page_size(report.profile)) + "-byte pages");
     }
 
     counters.file_eof_matches_size = report.header.root.ib_file_eof == file.size();
@@ -400,26 +401,36 @@ Result<ProbeReport> probe_file(const util::FileReader& file, const ProbeOptions&
     UnitMap units(file.size() / granularity + 1, granularity);
 
     BTreeWalker bbt(kPageTypeBBT, report.profile, &failures, budget);
+    bbt.bound_mailbox_counts(options.bounded_mailbox_counts);
     Status walked = bbt.walk(file, report.header.root.bbt_bref.ib);
     if (!walked) {
         return walked.error();
     }
     counters.bbt = bbt.stats();
-    counters.bbt_index_entries = bbt.bbt_index().size();
+    auto index = BbtIndex::from_entries(bbt.take_entries());
+    counters.bbt_index_entries = index.entries();
+    if (index.duplicates())
+        failures.add(report.header.root.bbt_bref.ib, "BBTENTRY.bid", index.duplicates(),
+                     "duplicate block identities");
 
-    Status status = verify_blocks(file, report.profile, bbt, options, counters, failures, units);
+    Status status = verify_blocks(file, report.profile, index, options, counters, failures, units);
     if (!status) {
         return status.error();
     }
 
     BTreeWalker nbt(kPageTypeNBT, report.profile, &failures, budget);
-    const std::unordered_map<uint64_t, BbtEntry>& index = bbt.bbt_index();
+    nbt.bound_mailbox_counts(options.bounded_mailbox_counts);
+    // Keep the diagnostic raw-BID missing-reference counters comparable with prior runs.
+    const auto exact = [&](uint64_t bid) {
+        const auto* e = index.lookup(bid);
+        return e && e->bid == bid;
+    };
     nbt.set_nbt_handler([&](const NbtEntry& entry, uint64_t) {
         ++counters.nbt_entries;
-        if (entry.bid_data != 0 && index.find(entry.bid_data) == index.end()) {
+        if (entry.bid_data != 0 && !exact(entry.bid_data)) {
             ++counters.nbt_bid_data_missing;
         }
-        if (entry.bid_sub != 0 && index.find(entry.bid_sub) == index.end()) {
+        if (entry.bid_sub != 0 && !exact(entry.bid_sub)) {
             ++counters.nbt_bid_sub_missing;
         }
     });

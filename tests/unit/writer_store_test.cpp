@@ -363,7 +363,7 @@ void check_subnodes_and_data_tree() {
     ndb::FailureLog failures(40);
     ndb::BTreeWalker bbt(ndb::kPageTypeBBT, kProfile, &failures);
     TEST_OK(bbt.walk(file, image.bbt_root_ib), "walk the BBT");
-    const ndb::BbtIndex index(bbt.bbt_index());
+    const auto index = ndb::BbtIndex::from_entries(bbt.take_entries());
     TEST_EQ(index.entries(), 11u, "the BBT indexes the internal blocks as well");
 
     ndb::BTreeWalker nbt(ndb::kPageTypeNBT, kProfile, &failures);
@@ -565,7 +565,7 @@ void check_expanded_trees() {
             ndb::FailureLog failures(40);
             ndb::BTreeWalker bbt(ndb::kPageTypeBBT, kProfile, &failures);
             TEST_OK(bbt.walk(file, image.bbt_root_ib), "expanded BBT");
-            const ndb::BbtIndex index(bbt.bbt_index());
+            const auto index = ndb::BbtIndex::from_entries(bbt.take_entries());
             ndb::BTreeWalker nbt(ndb::kPageTypeNBT, kProfile, &failures);
             ltp::NidMap nodes;
             nbt.set_nbt_handler([&](const ndb::NbtEntry& e, uint64_t) { nodes.add(e); });

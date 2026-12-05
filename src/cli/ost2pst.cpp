@@ -43,7 +43,7 @@ void print_usage() {
     printf("\n");
     printf("  ost2pst --empty <file>\n");
     printf("      write a blank Unicode PST, then re-read it\n");
-    printf("  ost2pst [--resume] <in.ost> <out.pst>\n");
+    printf("  ost2pst [--resume | --allow-low-space] <in.ost> <out.pst>\n");
     printf("      convert the full mailbox with durable item outcomes and reports\n");
     printf("  ost2pst --dry-run <input> [output]\n");
     printf("      check physical structures and plan the mailbox without writing files\n");
@@ -619,8 +619,13 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
     bool dry_run = false;
     bool verify = false;
     bool events_json = false;
+    bool allow_low_space = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring argument = argv[index];
+        if (argument == L"--allow-low-space") {
+            allow_low_space = true;
+            continue;
+        }
         if (argument == L"--events-json") {
             events_json = true;
             continue;
@@ -692,6 +697,11 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
         }
     }
 
+    if (allow_low_space && (dry_run || verify || empty_mode || folder_nid != 0 || cap_given || force ||
+                            resume || input.empty() || output.empty())) {
+        std::fprintf(stderr, "--allow-low-space is for a new full conversion only\n");
+        return kExitUsage;
+    }
     if (events_json && (dry_run || verify || empty_mode || folder_nid != 0 || cap_given || force ||
                         input.empty() || output.empty())) {
         std::fprintf(stderr, "--events-json requires full conversion or full resume\n");
@@ -739,5 +749,5 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
             "full mode needs input and output and does not accept --force or --max-messages\n");
         return kExitUsage;
     }
-    return ost2pst::cli::run_full(input, output, resume, {}, events_json);
+    return ost2pst::cli::run_full(input, output, resume, {}, events_json, allow_low_space);
 }

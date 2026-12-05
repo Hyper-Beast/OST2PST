@@ -176,7 +176,7 @@ void check_blocks_resolve() {
     FailureLog failures(20);
     BTreeWalker walker(kPageTypeBBT, kProfile, &failures);
     TEST_OK(walker.walk(file, golden_number(gold, "bbt_ib")), "walk the BBT");
-    const BbtIndex index(walker.bbt_index());
+    const auto index = BbtIndex::from_entries(walker.take_entries());
     TEST_EQ(index.entries(), golden_number(gold, "bbt_entries"), "BBT index entries");
 
     BlockReadCounters counters;
@@ -264,7 +264,7 @@ void check_truncated_fixture() {
     FailureLog failures(5);
     BTreeWalker walker(kPageTypeBBT, kProfile, &failures);
     TEST_OK(walker.walk(file, golden_number(gold, "bbt_ib")), "walk the truncated BBT");
-    const BbtIndex index(walker.bbt_index());
+    const auto index = BbtIndex::from_entries(walker.take_entries());
     BlockReadCounters counters;
     Result<BlockData> block = read_block(file, kProfile, index, 0x18, counters, failures);
     TEST_ERROR(block, ErrorKind::kBadField, "BBTENTRY.ib", "block footprint past the end of the file");

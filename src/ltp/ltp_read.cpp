@@ -592,11 +592,15 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     Status walked;
     {
         ndb::BTreeWalker btree(ndb::kPageTypeBBT, report.profile, &failures, budget);
+        btree.bound_mailbox_counts(options.bounded_mailbox_counts);
         walked = btree.walk(file, report.header.root.bbt_bref.ib);
         if (!walked.ok())
             return walked.error();
         report.bbt = btree.stats();
-        report.bbt_index = ndb::BbtIndex(btree.bbt_index());
+        report.bbt_index = ndb::BbtIndex::from_entries(btree.take_entries());
+        if (report.bbt_index.duplicates())
+            failures.add(report.header.root.bbt_bref.ib, "BBTENTRY.bid",
+                         report.bbt_index.duplicates(), "duplicate block identities");
     }
     const ndb::BbtIndex& index = report.bbt_index;
 
@@ -606,6 +610,7 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     FileBlockSource blocks(file, report.profile, index, report.blocks, failures);
     NidMap nodes;
     ndb::BTreeWalker nbt(ndb::kPageTypeNBT, report.profile, &failures, budget);
+    nbt.bound_mailbox_counts(options.bounded_mailbox_counts);
     nbt.set_nbt_handler([&](const ndb::NbtEntry& entry, uint64_t) {
         nodes.add(entry);
         ++report.nid_entries;

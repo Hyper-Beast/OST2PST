@@ -9,10 +9,22 @@ BbtIndex::BbtIndex(const std::unordered_map<uint64_t, BbtEntry> &walked) {
     for (const auto &item : walked) {
         sorted_.push_back(item.second);
     }
-    std::sort(sorted_.begin(), sorted_.end(),
-              [](const BbtEntry &left, const BbtEntry &right) {
-                  return bid_lookup_key(left.bid) < bid_lookup_key(right.bid);
-              });
+    order_entries();
+}
+
+BbtIndex BbtIndex::from_entries(std::vector<BbtEntry> entries) {
+    BbtIndex index;
+    index.sorted_ = std::move(entries);
+    index.order_entries();
+    return index;
+}
+
+void BbtIndex::order_entries() {
+    const auto less = [](const BbtEntry &left, const BbtEntry &right) {
+        return bid_lookup_key(left.bid) < bid_lookup_key(right.bid);
+    };
+    if (!std::is_sorted(sorted_.begin(), sorted_.end(), less))
+        std::sort(sorted_.begin(), sorted_.end(), less);
     // [MS-PST] 2.2.2.7.7.3 gives one BBTENTRY per block, so two entries with the same BID mean the
     // walk reached the same leaf twice or the file indexes one block twice.
     for (size_t index = 1; index < sorted_.size(); ++index) {

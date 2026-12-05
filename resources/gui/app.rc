@@ -4,8 +4,8 @@
 "LICENSE" RCDATA "../../LICENSE"
 "THIRD_PARTY_NOTICES" RCDATA "../../THIRD_PARTY_NOTICES.txt"
 1 VERSIONINFO
- FILEVERSION 1,1,1,0
- PRODUCTVERSION 1,1,1,0
+ FILEVERSION 1,1,2,0
+ PRODUCTVERSION 1,1,2,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -15,8 +15,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "OST2PST converter and wizard\0"
    VALUE "ProductName", "OST2PST\0"
-   VALUE "FileVersion", "1.1.1.0\0"
-   VALUE "ProductVersion", "1.1.1.0\0"
+   VALUE "FileVersion", "1.1.2.0\0"
+   VALUE "ProductVersion", "1.1.2.0\0"
    VALUE "OriginalFilename", "OST2PST.exe\0"
   END
  END

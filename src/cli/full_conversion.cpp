@@ -27,6 +27,7 @@
 #include "ost2pst/msg/item_conversion.h"
 #include "ost2pst/ndb/probe.h"
 #include "ost2pst/util/file_reader.h"
+#include "ost2pst/util/conversion_space.h"
 #include "ost2pst/writer/staging_workspace.h"
 
 namespace ost2pst::cli {
@@ -387,19 +388,23 @@ Status verify_candidate(const std::wstring& path, uint64_t size,
     ndb::BlockReadCounters counters;
     ndb::FailureLog failures(20);
     ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, counters, failures);
-    for (const auto& folder : manifest.folders) {
-        const auto found = std::find_if(census.folders.begin(), census.folders.end(),
-                                        [&](const auto& f) { return f.nid == folder.output_nid; });
-        if (found == census.folders.end() || found->parent != folder.output_parent)
-            return invalid("full.verify_folder", folder.output_nid, "mapped folder is absent");
-        uint64_t normal = 0, associated = 0;
-        for (const auto& [source, committed] : ledger.items()) {
-            (void)source;
-            const auto& outcome = committed.outcome;
-            if (outcome.item.output_parent == folder.output_nid &&
-                outcome.status == msg::ItemStatus::kConverted)
-                ++(outcome.item.associated ? associated : normal);
+    std::map<uint64_t, const ltp::LtpFolder*> folders_by_id;
+    for (const auto& folder : census.folders)
+        folders_by_id.emplace(folder.nid, &folder);
+    std::map<uint32_t, std::pair<uint64_t, uint64_t>> counts;
+    for (const auto& [source, committed] : ledger.items()) {
+        const auto& outcome = committed.outcome;
+        if (outcome.status == msg::ItemStatus::kConverted) {
+            auto& [normal, associated] = counts[outcome.item.output_parent];
+            ++(outcome.item.associated ? associated : normal);
         }
+    }
+    for (const auto& folder : manifest.folders) {
+        auto it = folders_by_id.find(folder.output_nid);
+        if (it == folders_by_id.end() || it->second->parent != folder.output_parent)
+            return invalid("full.verify_folder", folder.output_nid, "mapped folder is absent");
+        const auto* found = it->second;
+        const auto [normal, associated] = counts[folder.output_nid];
         if (found->messages != normal || found->associated != associated ||
             found->parent_messages != normal || found->parent_associated != associated)
             return invalid("full.verify_folder_counts", folder.output_nid,
@@ -571,7 +576,7 @@ Status reports(writer::Publication& publication, const writer::StagingWorkspace&
 
 Result<int> convert(const std::wstring& input, const std::wstring& output, bool resume,
                     Clock::time_point start, const FullConversionHooks& hooks, bool& input_phase,
-                    GuiEvents& events) {
+                    GuiEvents& events, bool allow_low_space) {
     const auto observe = [&](FullPoint point) {
         if (hooks.phase)
             hooks.phase(point);
@@ -585,6 +590,19 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     auto valid = validate_input(file);
     if (!valid.ok())
         return valid.error();
+    if (!resume && !allow_low_space) {
+        input_phase = false;
+        auto checked = util::conversion_space(file.size(), output);
+        if (!checked.ok())
+            return checked.error();
+        const auto room = checked.value();
+        if (room.available < room.suggested)
+            return util::make_error(ErrorKind::kIo, "full.low_space", 0, room.available,
+                                    "estimated bytes for workspace and PST: " + std::to_string(room.suggested) +
+                                    "; available bytes: " + std::to_string(room.available) +
+                                    ". Choose another drive or explicitly pass --allow-low-space.");
+        input_phase = true;
+    }
     auto original = file.identity();
     if (!original.ok())
         return original.error();
@@ -862,12 +880,12 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
 } // namespace
 
 int run_full(const std::wstring& input, const std::wstring& output, bool resume,
-             const FullConversionHooks& hooks, bool events_json) {
+             const FullConversionHooks& hooks, bool events_json, bool allow_low_space) {
     const auto start = Clock::now();
     bool input_phase = true;
     GuiEvents events(events_json);
     events.start();
-    auto result = convert(input, output, resume, start, hooks, input_phase, events);
+    auto result = convert(input, output, resume, start, hooks, input_phase, events, allow_low_space);
     int code = 1;
     if (result.ok()) {
         code = result.value();

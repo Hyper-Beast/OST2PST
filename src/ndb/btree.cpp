@@ -3,6 +3,7 @@
 #include <string>
 
 #include "ost2pst/util/crc32.h"
+#include "ost2pst/util/diagnostic_limits.h"
 #include "ost2pst/util/sig.h"
 
 #include "internal/take.h"
@@ -196,6 +197,8 @@ void BTreeWalker::check_signature_and_crc(uint64_t ib, const PageTrailer& traile
 
 Status BTreeWalker::visit(const util::FileReader& file, uint64_t ib, int64_t expected_level) {
     ++stats_.pages_visited;
+    if (bounded_counts_ && stats_.pages_visited > util::diagnostic_limits::pages_per_tree)
+        return make_error(ErrorKind::kUnsupported, "BTree.page_limit", ib, stats_.pages_visited);
 
     if (ib > file.size() || file.size() - ib < page_size(profile_)) {
         ++stats_.pages_truncated;
@@ -293,6 +296,9 @@ Status BTreeWalker::visit(const util::FileReader& file, uint64_t ib, int64_t exp
     }
 
     stats_.leaf_entries += info.c_ent;
+    if (bounded_counts_ && stats_.leaf_entries > (expected_ptype_ == kPageTypeBBT
+            ? util::diagnostic_limits::blocks : util::diagnostic_limits::nodes))
+        return make_error(ErrorKind::kUnsupported, "BTree.entry_limit", ib, stats_.leaf_entries);
     if (expected_ptype_ == kPageTypeBBT) {
         Result<std::vector<BbtEntry>> entries = decode_bbt_entries(page, info);
         if (!entries.ok()) {
@@ -301,12 +307,12 @@ Status BTreeWalker::visit(const util::FileReader& file, uint64_t ib, int64_t exp
         }
         for (const BbtEntry& entry : entries.value()) {
             if (workspace_) {
-                // Hash construction plus the subsequent sorted BBT copy and allocator slack.
-                auto reserved = workspace_->reserve(128, "BTree.workspace", ib);
+                // Account for contiguous vector growth; the final index takes its storage.
+                auto reserved = workspace_->reserve(64, "BTree.workspace", ib);
                 if (!reserved.ok())
                     return reserved;
             }
-            bbt_index_.emplace(entry.bid, entry);
+            entries_.push_back(entry);
         }
         return Status();
     }

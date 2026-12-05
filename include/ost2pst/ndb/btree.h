@@ -89,7 +89,8 @@ class BTreeWalker {
     util::Status walk(const util::FileReader& file, uint64_t root_ib);
 
     const BTreeStats& stats() const { return stats_; }
-    const std::unordered_map<uint64_t, BbtEntry>& bbt_index() const { return bbt_index_; }
+    std::vector<BbtEntry> take_entries() { return std::move(entries_); }
+    void bound_mailbox_counts(bool bounded) { bounded_counts_ = bounded; }
 
     // entry_ib is the absolute file offset of the leaf page the entry was read from, so a finding
     // about an entry can be located in the file.
@@ -110,12 +111,13 @@ class BTreeWalker {
     FileProfile profile_ = FileProfile::kOst;
     FailureLog* failures_ = nullptr;
     BTreeStats stats_;
-    std::unordered_map<uint64_t, BbtEntry> bbt_index_;
+    std::vector<BbtEntry> entries_;
     std::unordered_set<uint64_t> visited_;
     std::vector<Frame> stack_;
     std::vector<uint8_t> buffer_;
     std::function<void(const NbtEntry& entry, uint64_t entry_ib)> nbt_handler_;
     util::ByteBudget* workspace_ = nullptr;
+    bool bounded_counts_ = false;
 };
 
 } // namespace ost2pst::ndb
