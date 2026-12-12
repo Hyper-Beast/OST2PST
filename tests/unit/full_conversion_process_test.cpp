@@ -36,6 +36,7 @@ bool source_fixture(const std::filesystem::path& path) {
     writer::ContentFolder folder;
     folder.parent_nid = writer::kNidIpmsubtree;
     folder.name = u"Resume fixture";
+    folder.properties = {{0x6635, 0x0003, {2, 0, 0, 0}}, {0x6636, 0x0003, {0, 0, 0, 0}}};
     writer::ContentMessage message;
     // Required message properties: MS-PST 2.4.5.1.1; use synthetic values only.
     message.properties = {{0x001A, 0x001F, text(u"IPM.Note")},
@@ -102,6 +103,10 @@ int child(const std::filesystem::path& source, const std::filesystem::path& outp
     };
     hooks.cleanup = [&](writer::CleanupPoint value) {
         if (point == 50 + static_cast<int>(value))
+            terminate();
+    };
+    hooks.discard = [&](writer::DiscardPoint value) {
+        if (point == 60 + static_cast<int>(value))
             terminate();
     };
     size_t starts = 0;

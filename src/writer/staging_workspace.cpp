@@ -202,7 +202,8 @@ Result<StagingWorkspace>
 StagingWorkspace::open(const std::wstring& output, const ConversionIdentity& identity,
                        const RunId* run_id, const std::wstring& initialization_directory,
                        const InitializationObserver& observer,
-                       const StagingManifest* expected_manifest, bool require_publication) {
+                       const StagingManifest* expected_manifest, bool require_publication,
+                       std::span<const Sha256Digest> compatible_converters) {
     auto state = std::make_unique<Impl>();
     auto location = output_location(output);
     if (!location.ok())
@@ -283,7 +284,12 @@ StagingWorkspace::open(const std::wstring& output, const ConversionIdentity& ide
         if (!decoded.ok())
             return decoded.error();
         state->manifest = decoded.take();
-        if (state->manifest.conversion != identity ||
+        auto expected_identity = identity;
+        const auto& previous_hash = state->manifest.conversion.converter_sha256;
+        if (std::find(compatible_converters.begin(), compatible_converters.end(), previous_hash) !=
+            compatible_converters.end())
+            expected_identity.converter_sha256 = previous_hash;
+        if (state->manifest.conversion != expected_identity ||
             state->manifest.destination != state->output.binding)
             return make_error(ErrorKind::kBadField, "workspace.identity", 0, 0,
                               "conversion identity differs");
@@ -395,10 +401,10 @@ Result<StagingWorkspace> StagingWorkspace::create_ready(const std::wstring& outp
     return open(location.value().path, identity, nullptr, {}, {}, &initialized_manifest, true);
 }
 
-Result<StagingWorkspace> StagingWorkspace::resume_ready(const std::wstring& output,
-                                                        const ConversionIdentity& identity,
-                                                        const RunId& fresh_id,
-                                                        const InitializationObserver& observer) {
+Result<StagingWorkspace>
+StagingWorkspace::resume_ready(const std::wstring& output, const ConversionIdentity& identity,
+                               const RunId& fresh_id, const InitializationObserver& observer,
+                               std::span<const Sha256Digest> compatible_converters) {
     auto location = output_location(output);
     if (!location.ok())
         return location.error();
@@ -406,7 +412,8 @@ Result<StagingWorkspace> StagingWorkspace::resume_ready(const std::wstring& outp
     if (!present.ok())
         return present.error();
     if (present.value())
-        return open(location.value().path, identity, nullptr, {}, {}, nullptr, true);
+        return open(location.value().path, identity, nullptr, {}, {}, nullptr, true,
+                    compatible_converters);
     return create_ready(location.value().path, identity, fresh_id, observer);
 }
 } // namespace ost2pst::writer

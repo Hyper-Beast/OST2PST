@@ -336,6 +336,8 @@ struct HierarchyChild {
     uint32_t subfolders = 0;     // 0x360A PidTagSubfolders
     bool has_hidden_count = false;
     bool has_hidden_unread = false;
+    uint32_t hidden_count = 0;
+    uint32_t hidden_unread = 0;
 };
 
 Result<std::vector<TcRow>> hierarchy_rows(const std::vector<HierarchyChild>& children) {
@@ -375,12 +377,11 @@ Result<std::vector<TcRow>> hierarchy_rows(const std::vector<HierarchyChild>& chi
         row.values[subfolders_column] = {static_cast<uint8_t>(child.subfolders != 0 ? 1 : 0)};
         row.values[row_id_column] = le32_bytes(child.nid);
         row.values[row_ver_column] = le32_bytes(0);
-        // MS-PST 2.4.4.4.1: copy existing hidden counts from the child PC. The
-        // full plan currently accepts only proven zero counts; M4 leaves them absent.
+        // MS-PST 2.4.4.4.1: copy existing hidden counts from the child PC.
         if (child.has_hidden_count && hidden_count_column < tags.size())
-            row.values[hidden_count_column] = le32_bytes(0);
+            row.values[hidden_count_column] = le32_bytes(child.hidden_count);
         if (child.has_hidden_unread && hidden_unread_column < tags.size())
-            row.values[hidden_unread_column] = le32_bytes(0);
+            row.values[hidden_unread_column] = le32_bytes(child.hidden_unread);
         rows.push_back(std::move(row));
     }
     return rows;
@@ -2132,7 +2133,11 @@ util::Status check_folder_summary(const FolderSummary& folder) {
     if (ltp::nid_type(folder.nid) != ltp::kNidTypeNormalFolder ||
         ltp::nid_index(folder.nid) <= 1027 || folder.parent_nid == folder.nid ||
         ltp::nid_type(folder.parent_nid) != ltp::kNidTypeNormalFolder ||
-        folder.content_count > 0x7FFFFFFFu || folder.unread_count > folder.content_count) {
+        folder.content_count > 0x7FFFFFFFu || folder.unread_count > folder.content_count ||
+        folder.hidden_count > folder.content_count || folder.hidden_unread > folder.unread_count ||
+        (!folder.has_hidden_count && folder.hidden_count != 0) ||
+        (!folder.has_hidden_unread && folder.hidden_unread != 0) ||
+        (folder.has_hidden_count && folder.hidden_unread > folder.hidden_count)) {
         return make_error(ErrorKind::kBadField, "writer.folder.summary", folder.nid,
                           folder.parent_nid,
                           "invalid reserved folder identity, parent or committed counts");
@@ -2149,6 +2154,8 @@ HierarchyChild hierarchy_child(const FolderSummary& folder) {
     child.subfolders = folder.has_subfolders ? 1u : 0u;
     child.has_hidden_count = folder.has_hidden_count;
     child.has_hidden_unread = folder.has_hidden_unread;
+    child.hidden_count = folder.hidden_count;
+    child.hidden_unread = folder.hidden_unread;
     return child;
 }
 
@@ -2226,10 +2233,68 @@ Result<ItemPlan> build_item_plan(const ContentMessage& message, uint32_t nid, ui
     return result;
 }
 
+Result<FolderSummary> reconcile_folder_summary(FolderSummary summary,
+                                               const std::vector<ContentProperty>& properties,
+                                               bool normal_contents_preserved) {
+    std::map<uint16_t, uint32_t> counts;
+    for (const auto& property : properties) {
+        if (property.prop_id != 0x3602 && property.prop_id != 0x3603 &&
+            property.prop_id != 0x3617 && property.prop_id != 0x6635 && property.prop_id != 0x6636)
+            continue;
+        const auto size = property.source ? property.source->size() : property.value.size();
+        if (counts.contains(property.prop_id) || property.named || property.absent ||
+            property.prop_type != kTypeInteger32 || size != 4) {
+            return make_error(ErrorKind::kBadField, "writer.folder.count_property", summary.nid,
+                              property.prop_id, "folder count must have a present Integer32 value");
+        }
+        std::array<uint8_t, 4> bytes{};
+        if (property.source) {
+            auto read = property.source->read_at(0, bytes.data(), bytes.size());
+            if (!read.ok())
+                return read.error();
+        } else {
+            std::copy(property.value.begin(), property.value.end(), bytes.begin());
+        }
+        counts.emplace(property.prop_id, util::ByteView(bytes.data(), bytes.size()).u32(0).value());
+    }
+    summary.has_hidden_count = counts.contains(0x6635);
+    summary.has_hidden_unread = counts.contains(0x6636);
+    summary.hidden_count = summary.has_hidden_count ? counts.at(0x6635) : 0;
+    summary.hidden_unread = summary.has_hidden_unread ? counts.at(0x6636) : 0;
+    // MS-PST 2.4.4.4.1 defines these aggregates; 2.5.3.1 subtracts them from
+    // total/unread counts. A lossless transfer of the complete normal population
+    // can retain the source aggregates without guessing which items are hidden.
+    // libpff notes, "The folder item" / "The related sub messages item", do not
+    // define a classifier either. Never apply this to a filtered population.
+    if ((summary.hidden_count != 0 || summary.hidden_unread != 0) &&
+        (!normal_contents_preserved || !counts.contains(0x3602) || !counts.contains(0x3603) ||
+         counts.at(0x3602) != summary.content_count || counts.at(0x3603) != summary.unread_count)) {
+        return make_error(ErrorKind::kUnsupported, "writer.folder.hidden_counts", summary.nid,
+                          summary.hidden_count != 0 ? 0x6635 : 0x6636,
+                          "nonzero hidden counts require unchanged normal contents and matching "
+                          "source total/unread counts");
+    }
+    auto valid = check_folder_summary(summary);
+    if (!valid.ok())
+        return valid.error();
+    return summary;
+}
+
 Result<ContentPlan> build_folder_plan(const FolderPlanRequest& request, uint64_t named_count) {
     auto valid = check_folder_summary(request.folder);
     if (!valid.ok())
         return valid.error();
+    auto summary = reconcile_folder_summary(request.folder, request.properties,
+                                            request.normal_contents_preserved);
+    if (!summary.ok())
+        return summary.error();
+    if (request.folder.has_hidden_count != summary.value().has_hidden_count ||
+        request.folder.has_hidden_unread != summary.value().has_hidden_unread ||
+        request.folder.hidden_count != summary.value().hidden_count ||
+        request.folder.hidden_unread != summary.value().hidden_unread) {
+        return make_error(ErrorKind::kBadField, "writer.folder.hidden_presence", request.folder.nid,
+                          0, "hierarchy summary and folder PC hidden counts disagree");
+    }
     auto indices = named_indices(named_count);
     if (!indices.ok())
         return indices.error();
@@ -2263,43 +2328,13 @@ Result<ContentPlan> build_folder_plan(const FolderPlanRequest& request, uint64_t
     folder.parent_nid = request.folder.parent_nid;
     folder.name = request.folder.name;
     folder.properties = request.properties;
-    std::set<uint16_t> count_properties;
     for (auto& property : folder.properties) {
         // libpff include/libpff/mapi.h: NUMBER_OF_ASSOCIATED_CONTENT. Regenerate
         // only an existing property; this is not a new mandatory PST property.
-        if (property.prop_id == 0x3617 || property.prop_id == 0x6635 ||
-            property.prop_id == 0x6636) {
-            if (property.source && property.source->size() == 4 && property.value.empty()) {
-                property.value.resize(4);
-                auto read =
-                    property.source->read_at(0, property.value.data(), property.value.size());
-                if (!read.ok())
-                    return read.error();
-                property.source.reset();
-            }
-            if (!count_properties.insert(property.prop_id).second || property.named ||
-                property.absent || property.prop_type != kTypeInteger32 ||
-                property.value.size() != 4) {
-                return make_error(ErrorKind::kBadField, "writer.folder.count_property",
-                                  request.folder.nid, property.prop_id,
-                                  "folder count must have a present Integer32 value");
-            }
-            if (property.prop_id == 0x3617) {
-                property.value = le32_bytes(static_cast<uint32_t>(associated.count()));
-            } else if (property.value != le32_bytes(0)) {
-                // MS-PST 2.4.4.4.1 and 2.5.3.1 specify the counts and their use,
-                // but do not establish the item classifier used by this pipeline.
-                return make_error(ErrorKind::kUnsupported, "writer.folder.hidden_counts",
-                                  request.folder.nid, property.prop_id,
-                                  "nonzero hidden counts cannot be regenerated without a proven "
-                                  "hidden-item classifier");
-            }
+        if (property.prop_id == 0x3617) {
+            property.source.reset();
+            property.value = le32_bytes(static_cast<uint32_t>(associated.count()));
         }
-    }
-    if (request.folder.has_hidden_count != count_properties.contains(0x6635) ||
-        request.folder.has_hidden_unread != count_properties.contains(0x6636)) {
-        return make_error(ErrorKind::kBadField, "writer.folder.hidden_presence", request.folder.nid,
-                          0, "hierarchy summary and folder PC hidden-count presence disagree");
     }
     Builder builder(request.workspace);
     builder.blocks.clear();

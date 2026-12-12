@@ -105,7 +105,8 @@ third-party notices are embedded in its resources. No arguments opens the wizard
 the converter CLI using the normal console subsystem, including redirected streams and exit codes.
 The Windows 11 24H2 console allocation policy avoids creating a console on Explorer launch;
 the wizard detaches on older systems, which can briefly show a console. Updating the combined
-executable changes recovery's binary identity, including when only the UI changed.
+executable changes recovery's binary identity, including when only the UI changed. Exact audited
+predecessors are an explicit exception, as described in section 6; this is not version-string matching.
 For the separately packaged Store desktop app, see [the MSIX release guide on GitHub](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
 
 `src/gui/protocol.*` owns dependency-free JSON parsing, locale matching, quoting and the typed
@@ -408,6 +409,38 @@ Identity binds stable source hash/size, profile, converter binary hash and norma
 destination/file identities. Validate all identities before recovery truncation. Unknown additional
 files and abandoned initialization directories remain untouched. Checksums detect damage, not
 hostile authenticated state changes.
+
+Full-mode recovery has an exact SHA-256 allowlist in `src/cli/recovery_compatibility.h` for the
+distributed 1.1.1.0 portable and 1.1.2.0 portable/Store executable bytes. These share full-v1
+options, journal v1, OSTPLAN1 and outcome metadata v1. Library resume is strict by default;
+only `resume_ready` with the explicit caller policy permits these binary identities. Every
+other identity field must still match before any recovery mutation. Never rewrite the original
+manifest or its binding. Unknown/rebuilt executables remain refused.
+
+Nonzero `PidTagPstHiddenCount`/`PidTagPstHiddenUnread` are retained, rather than reclassified,
+only when the complete normal population and known read states are preserved and the source
+PC's total/unread counts equal the committed totals. Validate signed count bounds and hidden
+count relationships. MS-PST 2.4.4.4.1 defines the hierarchy values; 2.5.3.1 subtracts them from
+the total/unread values. Neither it nor libpff's folder/sub-messages notes provides a universal
+hidden-item classifier. Preserve presence separately from zero and copy values into parent rows.
+Filtered/inconsistent populations with nonzero counts remain an explicit refusal.
+
+Before assembling a building predecessor workspace, validate replay and source folder summaries,
+then discard only the regenerated folder/scaffold suffix. Older committed parents may contain
+zero hidden counts for a child whose PC later caused the refusal. `discard_suffix` flushes the
+shortened journal before truncating/flushing its payload suffix; item records and their bytes
+are untouched. A crash at any boundary leaves a recoverable item prefix. Poison the session on
+any I/O failure. Sealed/published results are never regenerated.
+
+Regression coverage includes nonzero folder PC/hierarchy round trips, changed population/count
+refusals, predecessor identity mismatches before mutation, discard I/O/power-loss tests and real
+process termination at all four discard boundaries. The optional
+`tests/tools/verify_hidden_count_recovery.py` uses `writer_cli_test`'s synthetic
+`writer_cli_hidden_source.pst` and archived executables supplied explicitly. Both saved releases
+passed five cases each (direct resume and four discard crashes): zero re-extracted items,
+unchanged manifests, byte-identical PSTs to a fresh conversion and idempotent completed resume.
+This is synthetic recovery evidence; independent private-mailbox content and Outlook acceptance
+for this change have not been performed. No customer mailbox is required for these regressions.
 
 Journal data flush precedes record write/flush. Only a successful commit adds a terminal outcome.
 Rollback removes the active uncommitted suffix; a failed I/O poisons the session and requires

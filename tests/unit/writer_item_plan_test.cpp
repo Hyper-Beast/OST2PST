@@ -119,6 +119,60 @@ class Scratch final : public ost2pst::util::RandomAccessFile {
     ost2pst::util::Status flush() override { return {}; }
 };
 
+void check_hidden_count_policy() {
+    writer::FolderSummary summary{0x8082, writer::kNidIpmsubtree, u"Counts", 3, 2, false};
+    for (unsigned presence = 0; presence < 4; ++presence) {
+        std::vector<writer::ContentProperty> zeros;
+        if (presence & 1)
+            zeros.push_back({0x6635, 0x0003, u32(0)});
+        if (presence & 2)
+            zeros.push_back({0x6636, 0x0003, u32(0)});
+        auto reconciled = writer::reconcile_folder_summary(summary, zeros, false);
+        TEST_OK(reconciled, "zero and absent hidden counts need no population classifier");
+        if (reconciled.ok()) {
+            TEST_EQ(reconciled.value().has_hidden_count, (presence & 1) != 0,
+                    "hidden count absence differs from present zero");
+            TEST_EQ(reconciled.value().has_hidden_unread, (presence & 2) != 0,
+                    "hidden unread absence differs from present zero");
+        }
+    }
+    std::vector<writer::ContentProperty> properties{{0x3602, 0x0003, u32(3)},
+                                                    {0x3603, 0x0003, u32(2)},
+                                                    {0x6635, 0x0003, u32(2)},
+                                                    {0x6636, 0x0003, u32(1)}};
+    for (size_t missing = 0; missing < 2; ++missing) {
+        auto incomplete = properties;
+        incomplete.erase(incomplete.begin() + missing);
+        TEST_ERROR(writer::reconcile_folder_summary(summary, incomplete, true),
+                   ErrorKind::kUnsupported, "writer.folder.hidden_counts",
+                   "nonzero aggregates require both source population totals");
+    }
+    auto duplicate = properties;
+    duplicate.push_back(properties[2]);
+    TEST_ERROR(writer::reconcile_folder_summary(summary, duplicate, true), ErrorKind::kBadField,
+               "writer.folder.count_property", "duplicate aggregates cannot choose a value");
+    auto scratch = std::make_shared<Scratch>();
+    ost2pst::util::ValueSpool spool(scratch, 0, 0);
+    auto captured = spool.capture([&](const ost2pst::util::ByteConsumer& consumer) {
+        const auto bytes = u32(2);
+        return consumer(ost2pst::util::ByteView(bytes.data(), bytes.size()));
+    });
+    TEST_OK(captured, "streamed source count");
+    if (!captured.ok())
+        return;
+    properties[2].source = captured.take().source;
+    properties[2].value.clear();
+    auto streamed = writer::reconcile_folder_summary(summary, properties, true);
+    TEST_OK(streamed, "streamed aggregate retains its value");
+    if (streamed.ok()) {
+        TEST_EQ(streamed.value().hidden_count, 2u, "source hidden count retained");
+        TEST_EQ(streamed.value().hidden_unread, 1u, "source hidden unread retained");
+    }
+    scratch->fail_read = true;
+    TEST_ERROR(writer::reconcile_folder_summary(summary, properties, true), ErrorKind::kIo,
+               "test.scratch_read", "late count-source I/O failure remains fatal");
+}
+
 void check_streamed_preparation(const ltp::LtpReadReport& census, ltp::BlockSource& blocks,
                                 const msg::MailboxManifest& manifest) {
     Scratch data, log;
@@ -453,7 +507,8 @@ void check_hidden_hierarchy(const ltp::LtpReadReport& census, ltp::BlockSource& 
                         auto count = cell.value().value.u32(0);
                         TEST_OK(count, "hidden count Integer32");
                         if (count.ok())
-                            TEST_EQ(count.value(), 0u, "hierarchy copies zero from child PC");
+                            TEST_EQ(count.value(), 1u,
+                                    "hierarchy copies nonzero counts from child PC");
                     }
                 }
             }
@@ -704,12 +759,18 @@ void check_plans() {
     request.folder = {folder_nid, writer::kNidIpmsubtree, u"Imported OST", 1, 1, true};
     request.folder.has_hidden_count = true;
     request.folder.has_hidden_unread = true;
+    request.folder.hidden_count = 1;
+    request.folder.hidden_unread = 1;
+    request.normal_contents_preserved = true;
     writer::FolderSummary child{child_nid, folder_nid, u"Empty", 0, 0, false};
     request.children = {child};
     request.normal_rows = &normal_rows;
     request.associated_rows = &fai_rows;
-    request.properties = {
-        {0x3617, 0x0003, u32(49)}, {0x6635, 0x0003, u32(0)}, {0x6636, 0x0003, u32(0)}};
+    request.properties = {{0x3602, 0x0003, u32(1)},
+                          {0x3603, 0x0003, u32(1)},
+                          {0x3617, 0x0003, u32(49)},
+                          {0x6635, 0x0003, u32(1)},
+                          {0x6636, 0x0003, u32(1)}};
     auto folder = writer::build_folder_plan(request, registry.size());
     TEST_OK(folder, "folder tables from separately committed rows");
     writer::FolderPlanRequest child_request;
@@ -869,6 +930,8 @@ void check_plans() {
                 if (value.prop_id == 0x3617)
                     TEST_CHECK_MSG(value.bytes == u32(1),
                                    "associated count derives from committed FAI rows");
+                if (value.prop_id == 0x6635 || value.prop_id == 0x6636)
+                    TEST_CHECK_MSG(value.bytes == u32(1), "folder PC preserves hidden counts");
             }
         }
     }
@@ -878,18 +941,33 @@ void check_plans() {
     TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kIo, "test.spool",
                "spool failure aborts folder assembly");
     normal_rows.fail = false;
-    request.properties.back().value = u32(1);
+    request.normal_contents_preserved = false;
     TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kUnsupported,
-               "writer.folder.hidden_counts", "nonzero hidden counts require a proven classifier");
-    request.properties.back().value = u32(0);
+               "writer.folder.hidden_counts",
+               "filtered contents cannot reuse source hidden counts");
+    request.normal_contents_preserved = true;
+    request.properties.front().value = u32(2);
+    TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kUnsupported,
+               "writer.folder.hidden_counts", "source total must match committed population");
+    request.properties.front().value = u32(1);
+    request.properties[1].value = u32(0);
+    TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kUnsupported,
+               "writer.folder.hidden_counts", "source unread must match committed read states");
+    request.properties[1].value = u32(1);
+    request.properties.back().value = u32(2);
+    TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kBadField,
+               "writer.folder.summary", "hidden unread cannot exceed total unread");
+    request.properties.back().value = u32(1);
     request.properties.front().prop_type = 0x0102;
     TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kBadField,
                "writer.folder.count_property", "count must have its documented Integer32 type");
     request.properties.front().prop_type = 0x0003;
     request.folder.has_hidden_unread = false;
+    request.folder.hidden_unread = 0;
     TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kBadField,
                "writer.folder.hidden_presence", "parent summary cannot omit an existing count");
     request.folder.has_hidden_unread = true;
+    request.folder.hidden_unread = 1;
     request.normal_rows = &fai_rows;
     TEST_ERROR(writer::build_folder_plan(request, registry.size()), ErrorKind::kBadField,
                "writer.folder.row_kind", "FAI rows cannot enter normal table");
@@ -899,6 +977,7 @@ void check_plans() {
 } // namespace
 
 int main() {
+    check_hidden_count_policy();
     for (const size_t count : {50u, 51u, 52u}) {
         auto item = message(0);
         writer::ContentAttachment attachment;

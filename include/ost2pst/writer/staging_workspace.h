@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "ost2pst/writer/publication.h"
@@ -47,10 +48,10 @@ class StagingWorkspace {
                                                        const ConversionIdentity& identity,
                                                        const RunId& run_id,
                                                        const InitializationObserver& observer = {});
-    static util::Result<StagingWorkspace> resume_ready(const std::wstring& output,
-                                                       const ConversionIdentity& identity,
-                                                       const RunId& fresh_id,
-                                                       const InitializationObserver& observer = {});
+    static util::Result<StagingWorkspace>
+    resume_ready(const std::wstring& output, const ConversionIdentity& identity,
+                 const RunId& fresh_id, const InitializationObserver& observer = {},
+                 std::span<const util::Sha256Digest> compatible_converters = {});
     StagingJournal& journal();
     const StagingManifest& manifest() const;
     const std::wstring& directory() const;
@@ -72,7 +73,8 @@ class StagingWorkspace {
     open(const std::wstring& output, const ConversionIdentity& identity, const RunId* run_id,
          const std::wstring& initialization_directory = {},
          const InitializationObserver& observer = {},
-         const StagingManifest* expected_manifest = nullptr, bool require_publication = false);
+         const StagingManifest* expected_manifest = nullptr, bool require_publication = false,
+         std::span<const util::Sha256Digest> compatible_converters = {});
     std::unique_ptr<Impl> impl_;
 };
 } // namespace ost2pst::writer

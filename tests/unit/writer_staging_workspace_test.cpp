@@ -61,7 +61,8 @@ struct Fixture {
         // Remove only named files created by this fixture; do not recursively delete a directory.
         std::error_code ignored;
         for (const auto* name :
-             {L"run.lock", L"manifest.bin", L"data.bin", L"journal.bin", L"foreign.txt"})
+             {L"run.lock", L"manifest.bin", L"data.bin", L"journal.bin", L"foreign.txt",
+              L"publication.bin", L"candidate.tmp", L"summary.tmp", L"items.tmp"})
             std::filesystem::remove(work / name, ignored);
         std::filesystem::remove(work, ignored);
         for (const auto* name : {L"saved.bin", L"alias.bin", L"renamed", L"source.bin"})
@@ -123,6 +124,70 @@ void check_resume_and_ownership() {
 #endif
     auto preserved = read_bytes((fixture.work / "foreign.txt"));
     TEST_CHECK(preserved == std::vector<uint8_t>{99});
+}
+
+void check_compatible_predecessor() {
+    Fixture fixture;
+    {
+        auto created =
+            StagingWorkspace::create_ready(fixture.output.wstring(), identity(), RunId{1});
+        TEST_OK(created, "create predecessor workspace with publication binding");
+        if (!created.ok())
+            return;
+        auto workspace = created.take();
+        TEST_OK(workspace.journal().begin(key(1), StagedOutcome::kConverted),
+                "begin predecessor item");
+        const uint8_t bytes[]{1, 2, 3};
+        TEST_OK(workspace.journal().append(ByteView(bytes, sizeof(bytes))),
+                "stage predecessor item");
+        TEST_OK(workspace.journal().commit(), "commit predecessor item");
+        TEST_OK(workspace.journal().begin(key(2), StagedOutcome::kConverted), "unfinished suffix");
+        TEST_OK(workspace.journal().append(ByteView(bytes, sizeof(bytes))),
+                "retain uncommitted bytes");
+    }
+    const auto manifest = read_bytes(fixture.work / "manifest.bin");
+    const auto data = read_bytes(fixture.work / "data.bin");
+    const auto journal = read_bytes(fixture.work / "journal.bin");
+    auto current = identity();
+    current.converter_sha256[0] = 99;
+    const std::array<Sha256Digest, 1> allowed{identity().converter_sha256};
+    TEST_ERROR(StagingWorkspace::resume_ready(fixture.output.wstring(), current, RunId{2}),
+               ErrorKind::kBadField, "workspace.identity",
+               "default resume remains exact-binary only");
+    for (int fault = 0; fault < 6; ++fault) {
+        auto changed = current;
+        if (fault == 0)
+            changed.source_sha256[0] ^= 1;
+        if (fault == 1)
+            ++changed.source_size;
+        if (fault == 2)
+            ++changed.source_profile;
+        if (fault == 3)
+            ++changed.record_budget;
+        if (fault == 4)
+            changed.options["search"] = "different";
+        const std::array<Sha256Digest, 1> unknown{current.converter_sha256};
+        TEST_ERROR(StagingWorkspace::resume_ready(fixture.output.wstring(), changed, RunId{2}, {},
+                                                  fault == 5 ? unknown : allowed),
+                   ErrorKind::kBadField, "workspace.identity",
+                   "allowlist changes only binary matching");
+        TEST_CHECK(read_bytes(fixture.work / "manifest.bin") == manifest);
+        TEST_CHECK(read_bytes(fixture.work / "data.bin") == data);
+        TEST_CHECK(read_bytes(fixture.work / "journal.bin") == journal);
+    }
+    {
+        auto resumed = StagingWorkspace::resume_ready(fixture.output.wstring(), current, RunId{2},
+                                                      {}, allowed);
+        TEST_OK(resumed, "explicitly supported predecessor resumes with original digest binding");
+        if (resumed.ok()) {
+            auto workspace = resumed.take();
+            TEST_CHECK(workspace.manifest().conversion == identity());
+            TEST_EQ(workspace.journal().records().size(), 1u, "committed item recovered");
+            TEST_EQ(std::filesystem::file_size(fixture.work / "data.bin"), 3u,
+                    "only unfinished suffix trimmed");
+        }
+    }
+    TEST_CHECK(read_bytes(fixture.work / "manifest.bin") == manifest);
 }
 
 void check_mismatch_preserves_state() {
@@ -338,6 +403,7 @@ int wmain(int argc, wchar_t** argv) {
 int main() {
 #endif
     check_resume_and_ownership();
+    check_compatible_predecessor();
     check_mismatch_preserves_state();
     check_replaced_files();
     check_corruption_preserves_state();

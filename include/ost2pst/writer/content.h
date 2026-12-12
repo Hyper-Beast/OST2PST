@@ -162,8 +162,10 @@ struct FolderSummary {
     uint32_t content_count = 0;
     uint32_t unread_count = 0;
     bool has_subfolders = false;
-    bool has_hidden_count = false; // zero-valued source field, copied into hierarchy rows
+    bool has_hidden_count = false;
     bool has_hidden_unread = false;
+    uint32_t hidden_count = 0; // existing source counts, copied into hierarchy rows
+    uint32_t hidden_unread = 0;
 };
 
 struct FolderPlanRequest {
@@ -173,7 +175,14 @@ struct FolderPlanRequest {
     std::vector<FolderSummary> children;
     const TcRowSource* normal_rows = nullptr;
     const TcRowSource* associated_rows = nullptr;
+    bool normal_contents_preserved = false;
 };
+
+// Preserve nonzero source hidden counts only for an unchanged normal population,
+// with matching source total/unread counts. Does not infer a hidden-item classifier.
+util::Result<FolderSummary> reconcile_folder_summary(FolderSummary summary,
+                                                     const std::vector<ContentProperty>& properties,
+                                                     bool normal_contents_preserved);
 
 // Output NIDs are reserved by the conversion manifest before extraction. Named indices
 // use the same fixed registry for all plans; the scaffold carries the registry itself.

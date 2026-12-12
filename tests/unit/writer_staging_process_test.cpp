@@ -85,6 +85,16 @@ int child(const std::filesystem::path& directory, int phase) {
         return 23;
     if (phase == 0)
         crash_now();
+    if (phase >= 9) {
+        if (!state.commit().ok() || !state.begin(key(3), StagedOutcome::kConverted).ok() ||
+            !state.append(ByteView(payload.data(), payload.size())).ok() || !state.commit().ok())
+            return 27;
+        auto discarded = state.discard_suffix(1, [&](DiscardPoint point) {
+            if (phase == 9 + static_cast<int>(point))
+                crash_now();
+        });
+        return discarded.ok() ? 28 : 29;
+    }
     if (phase >= 5) {
         if (phase == 5)
             data.fault = 4;
@@ -114,7 +124,7 @@ DWORD launch(const std::filesystem::path& directory, int phase) {
 void check_process_crashes() {
     const auto stem = "ost2pst_crash_" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    for (int phase = 0; phase < 9; ++phase) {
+    for (int phase = 0; phase < 13; ++phase) {
         const auto directory =
             std::filesystem::temp_directory_path() / (stem + "_" + std::to_string(phase));
         TEST_CHECK(std::filesystem::create_directory(directory));

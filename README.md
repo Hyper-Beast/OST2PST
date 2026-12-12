@@ -105,7 +105,8 @@ This package needs no separate .NET or VC++ runtime install. Windows 10 1607+ is
 its DPI APIs; native testing was on Windows 11 x64. The wizard converts files and opens reports,
 without a mail viewer. Item counts/progress are real; assembly/verification/publication show activity.
 Stop retains recovery files, and Resume validates the original source and converter identities.
-Finish interrupted conversions with the original version before switching to a new executable.
+Finish interrupted conversions with the original version before switching to a new executable,
+unless the new version explicitly supports that predecessor's recovery files (see below).
 The portable packaging script refuses an existing folder/ZIP. For the Store MSIX, see the
 [Store build instructions on GitHub](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md). See also the [privacy policy](PRIVACY.md).
 
@@ -145,8 +146,23 @@ growth, not peak disk usage, and may include multiple processing passes.
 
 Check the exit code and report: a partial output may exist even when the run is incomplete. An interrupted
 run keeps `<output>.work`; resume with the same source, binary, paths and options. A changed
-source/binary is refused. Full conversion does not accept `--force`; choose a fresh destination.
+source/binary is refused, except for the exact audited predecessor executables described below.
+Full conversion does not accept `--force`; choose a fresh destination.
 Empty/subset modes and all options are listed by `--help`.
+
+`writer.folder.hidden_counts` in releases 1.1.1.0/1.1.2.0 could stop a conversion after all
+items were committed. Full conversion now preserves existing nonzero folder hidden counts
+when every normal item in that folder is retained with a known read state, and the source
+total/unread counts match the committed population. It copies those values into the parent
+hierarchy too. Changed populations or inconsistent counts are still refused; no hidden-item
+classifier is guessed and no count is silently cleared.
+
+For this recovery, `--resume` and the wizard's Resume accept the exact distributed 1.1.1.0
+portable and 1.1.2.0 portable/Store executables by SHA-256. Keep the unchanged OST and the
+original destination/work directory. Committed items are reused; only generated folder/scaffold
+metadata is rebuilt before assembly and verification. This avoids repeating item extraction,
+but source hashing, journal validation and PST assembly still run. Arbitrary builds and other
+versions remain refused. The original manifest and all other identity/file checks are retained.
 
 `--dry-run` checks structures and plans mailbox identities/coverage. It creates no files, does
 not check every payload and does not test destination access. `--verify` checks supported

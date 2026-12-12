@@ -33,6 +33,7 @@ struct FullConversionHooks {
     writer::CommitObserver commit;
     std::function<void(FullPoint)> phase;
     std::function<void(writer::CleanupPoint)> cleanup;
+    std::function<void(writer::DiscardPoint)> discard;
     std::function<util::Status(uint64_t, util::ByteView)> before_candidate_write;
 };
 int run_full(const std::wstring& input, const std::wstring& output, bool resume,

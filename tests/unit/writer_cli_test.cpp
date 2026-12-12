@@ -766,6 +766,10 @@ void test_full_conversion_and_resume() {
     const auto output = (directory / "output.pst").string();
     auto request = one_recipient_request();
     request.folders[0].messages.push_back(request.folders[0].messages.front());
+    // MS-PST 2.4.4.4.1 / 2.5.3.1: retain existing hidden counts when the
+    // entire normal contents population and its unread count are unchanged.
+    request.folders[0].properties.push_back(value_of(0x6635, kTypeInteger32, le32_bytes(1)));
+    request.folders[0].properties.push_back(value_of(0x6636, kTypeInteger32, le32_bytes(0)));
     request.named_properties.push_back({u"full-fixture", true, 0, std::vector<uint8_t>(16, 0x42)});
     for (auto& message : request.folders[0].messages)
         message.properties.push_back({0x8000, kTypeUnicode, u16_bytes(u"named"), false, true, 0});
@@ -774,6 +778,7 @@ void test_full_conversion_and_resume() {
     if (!built.ok())
         return;
     write_bytes(source, built.value().image.bytes);
+    write_bytes("writer_cli_hidden_source.pst", built.value().image.bytes);
     const auto unpublished = (directory / "unpublished.pst").string();
     const auto restarted = run_cli("--resume " + source + " " + unpublished);
     TEST_EQ(restarted.code, kExitOk,

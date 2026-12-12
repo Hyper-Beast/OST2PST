@@ -14,6 +14,7 @@ namespace ost2pst::writer {
 enum class StagedOutcome : uint32_t { kConverted = 1, kFailed = 2, kExcluded = 3 };
 enum class CommitPoint { kBeforeDataFlush, kDataFlushed, kJournalWritten, kJournalFlushed };
 using CommitObserver = std::function<void(CommitPoint)>;
+enum class DiscardPoint { kJournalTruncated, kJournalFlushed, kDataTruncated, kDataFlushed };
 
 struct StagedRecord {
     util::Sha256Digest key{};
@@ -48,6 +49,11 @@ class StagingJournal {
     // Item-local failure only: discard its uncommitted bytes before recording a failure outcome.
     // A poisoned session cannot roll back; close/recover it instead.
     util::Status rollback();
+    // Caller must validate that the suffix is regenerable finalization metadata,
+    // never item outcomes, and publication is still building. Flush the shortened
+    // journal before releasing its data, so interruption preserves the item prefix.
+    util::Status discard_suffix(size_t retained_records,
+                                const std::function<void(DiscardPoint)>& observer = {});
     // Bounded assembly/report access; cannot read an unfinished transaction or a neighbouring item.
     util::Status read_committed(size_t record, uint64_t offset, uint8_t* data, size_t count) const;
     const std::vector<StagedRecord>& records() const { return records_; }

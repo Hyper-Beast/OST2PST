@@ -14,6 +14,7 @@
 
 #include "gui_events.h"
 #include "read_only.h"
+#include "recovery_compatibility.h"
 
 #define NOMINMAX
 // psapi.h requires the Windows types; the project formatter otherwise sorts it first.
@@ -193,6 +194,7 @@ struct FolderState {
     writer::FolderSummary summary;
     std::vector<writer::ContentProperty> properties;
     std::vector<size_t> normal, associated;
+    bool normal_contents_preserved = true;
 };
 Result<std::map<uint32_t, FolderState>> folders(const ltp::LtpReadReport& census,
                                                 ltp::BlockSource& blocks,
@@ -255,19 +257,17 @@ Result<std::map<uint32_t, FolderState>> folders(const ltp::LtpReadReport& census
         state.summary.name =
             folder.output_parent == writer::kNidIpmsubtree ? u"Imported OST" : value.folder.name;
         state.properties = std::move(value.folder.properties);
-        for (const auto& property : state.properties) {
-            if (property.prop_id == 0x6635)
-                state.summary.has_hidden_count = true;
-            if (property.prop_id == 0x6636)
-                state.summary.has_hidden_unread = true;
-        }
         result.emplace(folder.output_nid, std::move(state));
     }
     for (const auto& [source, committed] : ledger.items()) {
         (void)source;
+        auto& state = result.at(committed.outcome.item.output_parent);
+        if (!committed.outcome.item.associated &&
+            (committed.outcome.status != msg::ItemStatus::kConverted ||
+             !committed.outcome.source_complete || !committed.outcome.read_state_known))
+            state.normal_contents_preserved = false;
         if (committed.outcome.status != msg::ItemStatus::kConverted)
             continue;
-        auto& state = result.at(committed.outcome.item.output_parent);
         auto& rows = committed.outcome.item.associated ? state.associated : state.normal;
         auto reserved = reserve(4 * sizeof(size_t), "full.folder_workspace");
         if (!reserved.ok())
@@ -286,6 +286,14 @@ Result<std::map<uint32_t, FolderState>> folders(const ltp::LtpReadReport& census
         (void)nid;
         if (result.contains(state.summary.parent_nid))
             result.at(state.summary.parent_nid).summary.has_subfolders = true;
+    }
+    for (auto& [nid, state] : result) {
+        (void)nid;
+        auto summary = writer::reconcile_folder_summary(state.summary, state.properties,
+                                                        state.normal_contents_preserved);
+        if (!summary.ok())
+            return summary.error();
+        state.summary = summary.take();
     }
     return result;
 }
@@ -652,11 +660,17 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     for (auto& byte : id)
         byte = static_cast<uint8_t>(random());
     auto opened_workspace =
-        resume ? writer::StagingWorkspace::resume_ready(output, identity, id, hooks.initialization)
+        resume ? writer::StagingWorkspace::resume_ready(output, identity, id, hooks.initialization,
+                                                        kCompatibleConverters)
                : writer::StagingWorkspace::create_ready(output, identity, id, hooks.initialization);
     if (!opened_workspace.ok())
         return opened_workspace.error();
     auto workspace = opened_workspace.take();
+    const bool predecessor =
+        workspace.manifest().conversion.converter_sha256 != identity.converter_sha256;
+    if (predecessor)
+        std::fprintf(stderr, "recovery: accepted audited full-v1 predecessor; original workspace "
+                             "identity retained\n");
     auto& publication = *workspace.publication();
     if (workspace.completed()) {
         const auto completed = *workspace.completed();
@@ -746,6 +760,16 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         if (!states_result.ok())
             return states_result.error();
         auto states = states_result.take();
+        // Older folders may have copied zero into a parent's hierarchy row before
+        // refusing a nonzero child PC. Rebuild only the validated auxiliary suffix;
+        // retain every committed item byte and the original manifest binding.
+        if (predecessor && (!committed_folders.empty() || scaffold)) {
+            auto discarded = journal.discard_suffix(ledger.items().size(), hooks.discard);
+            if (!discarded.ok())
+                return discarded.error();
+            committed_folders.clear();
+            scaffold = false;
+        }
         for (const auto& folder : manifest.folders) {
             if (committed_folders.contains(folder.source_nid))
                 continue;
@@ -758,6 +782,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
             request.properties = std::move(state.properties);
             request.normal_rows = &normal;
             request.associated_rows = &associated;
+            request.normal_contents_preserved = state.normal_contents_preserved;
             for (const auto& [nid, child] : states) {
                 (void)nid;
                 if (child.summary.parent_nid == folder.output_nid)

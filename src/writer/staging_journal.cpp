@@ -171,6 +171,42 @@ util::Status StagingJournal::io_result(Status status) {
     return status;
 }
 
+util::Status StagingJournal::discard_suffix(size_t retained_records,
+                                            const std::function<void(DiscardPoint)>& observer) {
+    if (poisoned_ || active_ || retained_records > records_.size())
+        return invalid("staging.discard_suffix");
+    if (retained_records == records_.size())
+        return {};
+    const uint64_t data_end = retained_records == 0 ? 0
+                                                    : records_[retained_records - 1].offset +
+                                                          records_[retained_records - 1].length;
+    auto status = io_result(journal_.resize(kHeaderSize + retained_records * kRecordSize));
+    if (!status.ok())
+        return status;
+    if (observer)
+        observer(DiscardPoint::kJournalTruncated);
+    status = io_result(journal_.flush());
+    if (!status.ok())
+        return status;
+    if (observer)
+        observer(DiscardPoint::kJournalFlushed);
+    status = io_result(data_.resize(data_end));
+    if (!status.ok())
+        return status;
+    if (observer)
+        observer(DiscardPoint::kDataTruncated);
+    status = io_result(data_.flush());
+    if (!status.ok())
+        return status;
+    if (observer)
+        observer(DiscardPoint::kDataFlushed);
+    for (size_t record = retained_records; record < records_.size(); ++record)
+        keys_.erase(records_[record].key);
+    records_.resize(retained_records);
+    committed_end_ = data_end;
+    return {};
+}
+
 util::Status StagingJournal::begin(const Sha256Digest& key, StagedOutcome outcome) {
     if (poisoned_ || active_)
         return invalid("staging.session");

@@ -73,6 +73,69 @@ void add(StagingJournal& state, uint8_t id, StagedOutcome outcome,
     TEST_OK(state.commit(), "commit item");
 }
 
+void check_discard_finalization() {
+    for (int stop = 0; stop < 8; ++stop) {
+        MemoryFile data, journal;
+        auto created = StagingJournal::create(data, journal, key(99));
+        TEST_OK(created, "create auxiliary suffix test");
+        if (!created.ok())
+            return;
+        auto state = created.take();
+        add(state, 1, StagedOutcome::kConverted, {11, 22, 33});
+        const auto item_prefix = data.bytes;
+        add(state, 2, StagedOutcome::kConverted, {44, 55});
+        add(state, 3, StagedOutcome::kConverted, {66});
+        TEST_ERROR(state.discard_suffix(4), ErrorKind::kBadField, "staging.discard_suffix",
+                   "invalid prefix cannot mutate the journal");
+        struct Crash {};
+        if (stop >= 4) {
+            journal.fail_resize = stop == 4;
+            journal.fail_flush = stop == 5;
+            data.fail_resize = stop == 6;
+            data.fail_flush = stop == 7;
+            auto discarded = state.discard_suffix(1);
+            TEST_ERROR(discarded, ErrorKind::kIo,
+                       stop == 4 || stop == 6 ? "injected.resize" : "injected.flush",
+                       "discard I/O failure propagates");
+            TEST_CHECK(state.poisoned());
+            TEST_ERROR(state.begin(key(4), StagedOutcome::kConverted), ErrorKind::kBadField,
+                       "staging.session", "failed discard cannot expose a usable writer");
+            if (stop <= 5)
+                TEST_EQ(data.bytes.size(), 6u,
+                        "data cannot shrink before durable journal truncation");
+            journal.fail_resize = journal.fail_flush = data.fail_resize = data.fail_flush = false;
+        } else {
+            try {
+                state.discard_suffix(1, [&](DiscardPoint point) {
+                    if (stop == static_cast<int>(point))
+                        throw Crash{};
+                });
+                TEST_CHECK(false);
+            } catch (const Crash&) {
+            }
+        }
+        data.crash();
+        journal.crash();
+        auto recovered = StagingJournal::recover(data, journal, key(99));
+        TEST_OK(recovered, "power loss or failed discard preserves a recoverable prefix");
+        if (!recovered.ok())
+            continue;
+        auto replay = recovered.take();
+        TEST_EQ(replay.records().size(), stop == 0 || stop == 4 || stop == 5 ? 3u : 1u,
+                "durable journal decides retained records");
+        TEST_CHECK(std::equal(item_prefix.begin(), item_prefix.end(), data.bytes.begin()));
+        TEST_OK(replay.discard_suffix(1), "discard can be retried after recovery");
+        TEST_CHECK(data.bytes == item_prefix);
+        add(replay, 2, StagedOutcome::kConverted, {77});
+        TEST_EQ(replay.records().size(), 2u, "regenerated folder can reuse its key");
+        TEST_OK(replay.discard_suffix(2), "discarding empty suffix is idempotent");
+        TEST_OK(replay.begin(key(5), StagedOutcome::kConverted), "active transaction for refusal");
+        TEST_ERROR(replay.discard_suffix(1), ErrorKind::kBadField, "staging.discard_suffix",
+                   "active transactions cannot discard committed records");
+        TEST_OK(replay.rollback(), "finish active refusal test");
+    }
+}
+
 void check_roundtrip() {
     MemoryFile data, journal;
     auto created = StagingJournal::create(data, journal, key(99));
@@ -417,6 +480,7 @@ void check_rollback_io_failures() {
 
 int main() {
     check_roundtrip();
+    check_discard_finalization();
     check_flush_order_and_failures();
     check_torn_tail();
     check_refusals_preserve_evidence();
