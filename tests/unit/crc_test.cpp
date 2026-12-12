@@ -82,7 +82,7 @@ void check_against_reference() {
     TEST_EQ(ost2pst::util::crc32_variant(view, CrcSeed::kAllOnes, false),
             reference_crc(0xFFFFFFFFu, bytes.data(), bytes.size()), "seed-ones-plain against reference");
     TEST_EQ(ost2pst::util::crc32_variant(view, CrcSeed::kAllOnes, true),
-            ~reference_crc(0xFFFFFFFFu, bytes.data(), bytes.size()),
+            static_cast<uint32_t>(~reference_crc(0xFFFFFFFFu, bytes.data(), bytes.size())),
             "seed-ones-complement against reference");
 
     // Chunked updates must equal one pass: the walkers CRC a page in pieces and rely on this.

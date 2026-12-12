@@ -57,7 +57,7 @@ std::filesystem::path temp_path(const char *name) {
     std::filesystem::path path = std::filesystem::temp_directory_path();
     path /= name;
     std::error_code ignored;
-    if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr) {
+    if (!ost2pst::test::keep_candidate()) {
         std::filesystem::remove(path, ignored);
     }
     return path;
@@ -734,7 +734,7 @@ void check_internal_failure_propagates(const EmptyPstImage& image) {
         }
     }
     std::error_code ignored;
-    if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr)
+    if (!ost2pst::test::keep_candidate())
         std::filesystem::remove(path, ignored);
 }
 
@@ -826,7 +826,7 @@ int main() {
     }
 
     std::error_code ignored;
-    if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr) {
+    if (!ost2pst::test::keep_candidate()) {
         std::filesystem::remove(path, ignored);
     }
     std::printf("  candidate %s: %llu bytes\n", kTempName,

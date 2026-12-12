@@ -1079,7 +1079,7 @@ std::filesystem::path temp_path(const char *name) {
     std::filesystem::path path = std::filesystem::temp_directory_path();
     path /= name;
     std::error_code ignored;
-    if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr) {
+    if (!ost2pst::test::keep_candidate()) {
         std::filesystem::remove(path, ignored);
     }
     return path;
@@ -1188,7 +1188,7 @@ int main() {
     }
 
     std::error_code ignored;
-    if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr) {
+    if (!ost2pst::test::keep_candidate()) {
         std::filesystem::remove(path, ignored);
     }
     // The two-block Row Matrix case: 70 messages, 126-byte rows, a row width that does not divide a block.
@@ -1214,7 +1214,7 @@ int main() {
         if (big_opened.ok()) {
             check_two_block_matrix(big_opened.value(), big, kMatrixMessages);
         }
-        if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr) {
+        if (!ost2pst::test::keep_candidate()) {
             std::filesystem::remove(big_path, ignored);
         }
     }
@@ -1246,7 +1246,7 @@ int main() {
         if (attached_opened.ok()) {
             check_embedded_message(attached_opened.value(), with_attached, with_attached.image.bytes);
         }
-        if (std::getenv("OST2PST_KEEP_CANDIDATE") == nullptr) {
+        if (!ost2pst::test::keep_candidate()) {
             std::filesystem::remove(attached_path, ignored);
         }
     }

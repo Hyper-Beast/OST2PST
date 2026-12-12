@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <initializer_list>
 #include <vector>
 
 #include "ost2pst/ltp/layout.h"
@@ -663,7 +664,7 @@ void check_large_item_workspace(bool heap_heavy) {
 void check_dense_folder_staging() {
     constexpr uint32_t nid = 0x200024, folder_nid = 0x8082, count = 69621;
     auto dense = message(0);
-    for (const uint16_t property : {0x0037, 0x0042, 0x0070, 0x0E03, 0x0E04}) {
+    for (const uint16_t property : std::initializer_list<uint16_t>{0x0037, 0x0042, 0x0070, 0x0E03, 0x0E04}) {
         std::vector<uint8_t> value(84, 0);
         for (size_t byte = 0; byte < value.size(); byte += 2)
             value[byte] = 'A';

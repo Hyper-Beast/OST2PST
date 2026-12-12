@@ -4,6 +4,7 @@
 // Every error a trailer decoder reports must carry the absolute offset of the trailer window, not a
 // buffer-relative one, because that offset is what makes a corrupt file diagnosable.
 #include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 #include "ost2pst/ndb/layout.h"
@@ -84,7 +85,7 @@ void check_page_trailer_errors() {
     TEST_ERROR(bad_repeat, ErrorKind::kBadField, "PAGETRAILER.ptypeRepeat", "ptypeRepeat mismatch");
     TEST_ERROR_OFFSET(bad_repeat, kTrailerBase, "ptypeRepeat mismatch offset");
 
-    for (uint8_t ptype : {0x00, 0x7F, 0x87, 0xFF}) {
+    for (uint8_t ptype : std::initializer_list<uint8_t>{0x00, 0x7F, 0x87, 0xFF}) {
         const auto decoded = decode_page_trailer(
             trailer_view(trailer_bytes(FileProfile::kOst, ptype, ptype, 0, 0, 0x110)), FileProfile::kOst);
         TEST_ERROR(decoded, ErrorKind::kBadField, "PAGETRAILER.ptype", "undefined ptype");
@@ -130,7 +131,7 @@ void check_block_trailer() {
 
     // [MS-PST] 2.2.2.8: cb is bounded by the profile's capacity, which is 8176 for a PST and 65512
     // for an OST.
-    for (uint16_t cb : {1, 64, 4096, static_cast<int>(ost2pst::ndb::kPstBlockMaxCb)}) {
+    for (uint16_t cb : std::initializer_list<uint16_t>{1, 64, 4096, static_cast<int>(ost2pst::ndb::kPstBlockMaxCb)}) {
         const auto decoded = decode_block_trailer(
             trailer_view(block_trailer_bytes(FileProfile::kPst, cb, 0xCFAE, 0x12345678, 0x4A20C4), base),
             FileProfile::kPst);
@@ -142,7 +143,7 @@ void check_block_trailer() {
             TEST_EQ(decoded.value().bid, 0x4A20C4ULL, "PST BLOCKTRAILER.bid");
         }
     }
-    for (uint16_t cb : {1, 8177, 40000, static_cast<int>(ost2pst::ndb::kOstBlockMaxCb)}) {
+    for (uint16_t cb : std::initializer_list<uint16_t>{1, 8177, 40000, static_cast<int>(ost2pst::ndb::kOstBlockMaxCb)}) {
         const auto decoded = decode_block_trailer(
             trailer_view(block_trailer_bytes(FileProfile::kOst, cb, 0xCFAE, 0x12345678, 0x4A20C4, 2, 8910),
                          base),
@@ -155,14 +156,14 @@ void check_block_trailer() {
         }
     }
 
-    for (uint16_t cb : {0, 8177, 0xFFFF}) {
+    for (uint16_t cb : std::initializer_list<uint16_t>{0, 8177, 0xFFFF}) {
         const auto decoded = decode_block_trailer(
             trailer_view(block_trailer_bytes(FileProfile::kPst, cb, 0, 0, 0x4A20C4), base), FileProfile::kPst);
         TEST_ERROR(decoded, ErrorKind::kBadField, "BLOCKTRAILER.cb", "cb out of PST range");
         TEST_ERROR_OFFSET(decoded, base, "cb out of PST range offset");
         TEST_EQ(decoded.error().value, cb, "cb reported value");
     }
-    for (uint16_t cb : {0, 65513, 0xFFFF}) {
+    for (uint16_t cb : std::initializer_list<uint16_t>{0, 65513, 0xFFFF}) {
         const auto decoded = decode_block_trailer(
             trailer_view(block_trailer_bytes(FileProfile::kOst, cb, 0, 0, 0x4A20C4), base), FileProfile::kOst);
         TEST_ERROR(decoded, ErrorKind::kBadField, "BLOCKTRAILER.cb", "cb out of OST range");
@@ -179,7 +180,7 @@ void check_structural_helpers() {
     for (uint8_t ptype = 0x80; ptype <= 0x86; ++ptype) {
         TEST_CHECK(is_page_type(ptype));
     }
-    for (uint8_t ptype : {0x00, 0x01, 0x7F, 0x87, 0xFE, 0xFF}) {
+    for (uint8_t ptype : std::initializer_list<uint8_t>{0x00, 0x01, 0x7F, 0x87, 0xFE, 0xFF}) {
         TEST_CHECK(!is_page_type(ptype));
     }
 

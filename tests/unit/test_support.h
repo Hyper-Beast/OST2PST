@@ -15,6 +15,15 @@
 
 namespace ost2pst::test {
 
+inline bool keep_candidate() {
+#ifdef _MSC_VER
+    size_t length = 0;
+    return getenv_s(&length, nullptr, 0, "OST2PST_KEEP_CANDIDATE") == 0 && length != 0;
+#else
+    return std::getenv("OST2PST_KEEP_CANDIDATE") != nullptr;
+#endif
+}
+
 inline int &failure_count() {
     static int count = 0;
     return count;
