@@ -4,24 +4,27 @@
 
 namespace ost2pst::ndb {
 
-BbtIndex::BbtIndex(const std::unordered_map<uint64_t, BbtEntry> &walked) {
+BbtIndex::BbtIndex(const std::unordered_map<uint64_t, BbtEntry>& walked, bool permuted)
+    : permuted_(permuted) {
     sorted_.reserve(walked.size());
-    for (const auto &item : walked) {
+    for (const auto& item : walked) {
         sorted_.push_back(item.second);
     }
     order_entries();
 }
 
-BbtIndex BbtIndex::from_entries(std::vector<BbtEntry> entries) {
+BbtIndex BbtIndex::from_entries(std::vector<BbtEntry> entries, bool permuted, bool strict_reads) {
     BbtIndex index;
     index.sorted_ = std::move(entries);
+    index.permuted_ = permuted;
+    index.strict_reads_ = strict_reads;
     index.order_entries();
     return index;
 }
 
 void BbtIndex::order_entries() {
-    const auto less = [](const BbtEntry &left, const BbtEntry &right) {
-        return bid_lookup_key(left.bid) < bid_lookup_key(right.bid);
+    const auto less = [](const BbtEntry& a, const BbtEntry& b) {
+        return bid_lookup_key(a.bid) < bid_lookup_key(b.bid);
     };
     if (!std::is_sorted(sorted_.begin(), sorted_.end(), less))
         std::sort(sorted_.begin(), sorted_.end(), less);
@@ -34,14 +37,14 @@ void BbtIndex::order_entries() {
     }
 }
 
-const BbtEntry *BbtIndex::lookup(uint64_t bid) const {
-    // [MS-PST] 2.2.2.2: the reserved bit is cleared on both sides of the comparison, the internal bit is
-    // not. A reference that sets bit 0 therefore still finds its block; a reference that sets bit 0 and
-    // bit 1 does not find an external block sharing its bidIndex.
+const BbtEntry* BbtIndex::lookup(uint64_t bid) const {
+    // [MS-PST] 2.2.2.2: the reserved bit is cleared on both sides of the comparison, the internal
+    // bit is not. A reference that sets bit 0 therefore still finds its block; a reference that
+    // sets bit 0 and bit 1 does not find an external block sharing its bidIndex.
     const uint64_t key = bid_lookup_key(bid);
     const auto found = std::lower_bound(
         sorted_.begin(), sorted_.end(), key,
-        [](const BbtEntry &entry, uint64_t wanted) { return bid_lookup_key(entry.bid) < wanted; });
+        [](const BbtEntry& entry, uint64_t wanted) { return bid_lookup_key(entry.bid) < wanted; });
     if (found == sorted_.end() || bid_lookup_key(found->bid) != key) {
         return nullptr;
     }

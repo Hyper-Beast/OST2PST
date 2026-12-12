@@ -54,6 +54,9 @@ struct SubsetValue {
     uint64_t byte_count() const { return source ? source->size() : bytes.size(); }
 };
 
+// Conservative per-record charge shared by extraction and the single-item MSG writer.
+inline constexpr size_t kSubsetValueWorkspaceBytes = 8 * sizeof(SubsetValue);
+
 struct SubsetRecipient {
     uint32_t row_id = 0; // the Recipient Table row's dwRowID ([MS-PST] 2.3.4.3)
     std::vector<SubsetValue> values;

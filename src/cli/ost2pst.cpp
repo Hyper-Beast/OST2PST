@@ -8,8 +8,11 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
-#include <fcntl.h> // _O_CREAT / _O_EXCL / _O_TRUNC
-#include <io.h>    // _wopen / _write / _close
+#include <filesystem>
+#include <system_error>
+#define NOMINMAX
+#include <windows.h>
+#include <objbase.h>
 #include <string>
 #include <vector>
 
@@ -71,13 +74,9 @@ bool parse_positive(const std::wstring& text, int base, uint64_t& value) {
     return errno == 0 && end != text.c_str() && *end == L'\0' && value != 0;
 }
 
-// The default must not destroy a file the user already has: a mistyped output path pointing at a
-// real mailbox would otherwise be truncated before anything was checked. _O_CREAT | _O_EXCL makes
-// the existence check and the open one operation, so a refusal leaves the original bytes alone and
-// nothing can slip in between them. --force is the explicit way to say overwrite, and it truncates
-// instead of writing over the front of a longer file. Measured here rather than read out of a
-// document: _wfopen with the MSVC x mode never returns on this CRT (the process sits at the call
-// and no file appears), so the exclusive create goes through _wopen.
+std::string error_text(int error) {
+    return std::system_category().message(error);
+}
 struct WriteOutcome {
     bool ok = false;
     bool exists = false;
@@ -86,31 +85,47 @@ struct WriteOutcome {
 
 WriteOutcome write_file(const std::wstring& path, const std::vector<uint8_t>& bytes, bool force) {
     WriteOutcome outcome;
-    const int flags = _O_WRONLY | _O_BINARY | _O_CREAT | (force ? _O_TRUNC : _O_EXCL);
-    int descriptor = _wopen(path.c_str(), flags, _S_IREAD | _S_IWRITE);
-    if (descriptor < 0) {
-        outcome.exists = errno == EEXIST;
-        outcome.error = errno;
+    std::error_code ec;
+    const auto dest = std::filesystem::absolute(path, ec);
+    if (ec) return {false, false, ec.value()};
+    GUID id{};
+    wchar_t name[40]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, name, 40))
+        return {false, false, ERROR_GEN_FAILURE};
+    const auto tmp = dest.parent_path() / (std::wstring(name) + L".tmp");
+    const auto& target = dest.native();
+    std::vector<uint8_t> rename(sizeof(FILE_RENAME_INFO) + target.size() * sizeof(wchar_t));
+    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(rename.data());
+    info->ReplaceIfExists = force;
+    info->FileNameLength = static_cast<DWORD>(target.size() * sizeof(wchar_t));
+    std::memcpy(info->FileName, target.data(), info->FileNameLength);
+    HANDLE handle = CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr,
+                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        outcome.error = GetLastError();
         return outcome;
     }
-    const char* data = reinterpret_cast<const char*>(bytes.data());
-    size_t left = bytes.size();
-    while (left != 0) {
-        const unsigned chunk = static_cast<unsigned>(left < (1u << 30) ? left : (1u << 30));
-        const int written = _write(descriptor, data, chunk);
-        if (written <= 0) {
-            outcome.error = errno;
-            _close(descriptor);
-            return outcome;
+    for (size_t at = 0; at < bytes.size();) {
+        auto chunk = static_cast<DWORD>(std::min<size_t>(1u << 30, bytes.size() - at));
+        DWORD n = 0;
+        if (!WriteFile(handle, bytes.data() + at, chunk, &n, nullptr) || n != chunk) {
+            outcome.error = ERROR_WRITE_FAULT;
+            break;
         }
-        data += written;
-        left -= static_cast<size_t>(written);
+        at += n;
     }
-    if (_close(descriptor) != 0) {
-        outcome.error = errno;
-        return outcome;
+    if (!outcome.error && !FlushFileBuffers(handle)) outcome.error = GetLastError();
+    if (!outcome.error &&
+        !SetFileInformationByHandle(handle, FileRenameInfo, info, static_cast<DWORD>(rename.size()))) {
+        outcome.error = GetLastError();
+        outcome.exists = outcome.error == ERROR_ALREADY_EXISTS || outcome.error == ERROR_FILE_EXISTS;
     }
-    outcome.ok = true;
+    outcome.ok = !outcome.error;
+    if (!outcome.ok) {
+        FILE_DISPOSITION_INFO remove{TRUE};
+        SetFileInformationByHandle(handle, FileDispositionInfo, &remove, sizeof(remove));
+    }
+    CloseHandle(handle);
     return outcome;
 }
 
@@ -216,7 +231,7 @@ int run_empty(const std::wstring& output, bool force) {
                          output.c_str());
         } else {
             std::fprintf(stderr, "cannot write %ls: %s\n", output.c_str(),
-                         std::strerror(written.error));
+                         error_text(written.error).c_str());
         }
         return kExitIo;
     }
@@ -546,6 +561,10 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     ost2pst::ndb::FailureLog failures(20);
     ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, counters,
                                          failures);
+    if (!census.nodes.node(folder_nid).ok() || ost2pst::ltp::nid_type(folder_nid) != ost2pst::ltp::kNidTypeNormalFolder) {
+        std::fprintf(stderr, "no normal folder with NID 0x%llX\n", static_cast<unsigned long long>(folder_nid));
+        return kExitUsage;
+    }
     ost2pst::msg::SubsetOptions subset_options;
     subset_options.max_messages = max_messages;
     ost2pst::util::Result<ost2pst::msg::SubsetReport> subset =
@@ -554,7 +573,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
         std::fprintf(stderr, "folder 0x%llX could not be read out of %ls: %s\n",
                      static_cast<unsigned long long>(folder_nid), input.c_str(),
                      ost2pst::util::format_error(subset.error()).c_str());
-        return kExitIo;
+        return ost2pst::cli::input_error_exit(subset.error());
     }
     const ost2pst::msg::SubsetReport& extracted = subset.value();
 
@@ -564,7 +583,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
         std::fprintf(stderr, "folder 0x%llX could not be turned into a writer request: %s\n",
                      static_cast<unsigned long long>(folder_nid),
                      ost2pst::util::format_error(emitted.error()).c_str());
-        return kExitIo;
+        return ost2pst::cli::input_error_exit(emitted.error());
     }
 
     ost2pst::util::Result<ost2pst::writer::StoreOutcome> built =
@@ -572,7 +591,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     if (!built.ok()) {
         std::fprintf(stderr, "writing %ls failed: %s\n", output.c_str(),
                      ost2pst::util::format_error(built.error()).c_str());
-        return kExitIo;
+        return ost2pst::cli::input_error_exit(built.error());
     }
     const ost2pst::writer::StoreOutcome& store = built.value();
 
@@ -583,7 +602,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
                          output.c_str());
         } else {
             std::fprintf(stderr, "cannot write %ls: %s\n", output.c_str(),
-                         std::strerror(written.error));
+                         error_text(written.error).c_str());
         }
         return kExitIo;
     }

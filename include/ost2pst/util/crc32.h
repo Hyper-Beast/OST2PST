@@ -13,12 +13,13 @@ constexpr uint32_t kCrc32Polynomial = 0xEDB88320u;
 
 constexpr std::array<uint32_t, 256> make_crc32_table() {
     std::array<uint32_t, 256> table{};
-    for (uint32_t index = 0; index < 256; ++index) {
-        uint32_t value = index;
+    uint32_t index = 0;
+    for (auto& entry : table) {
+        uint32_t value = index++;
         for (int bit = 0; bit < 8; ++bit) {
             value = (value & 1u) ? (kCrc32Polynomial ^ (value >> 1)) : (value >> 1);
         }
-        table[index] = value;
+        entry = value;
     }
     return table;
 }

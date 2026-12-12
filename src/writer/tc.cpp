@@ -708,7 +708,7 @@ Result<HeapImage> build_tc(const std::vector<TcColumnSpec>& columns,
         return make_error(ErrorKind::kBadField, "writer.build_tc", node.value().subnodes.size(), 0,
                           "this table needs a subnode, which only build_table emits");
     }
-    return std::move(node.value().heap);
+    return node.take().heap;
 }
 
 } // namespace ost2pst::writer

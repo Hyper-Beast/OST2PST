@@ -174,10 +174,10 @@ std::vector<uint8_t> folder_pc_block(const std::u16string &name) {
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> allocations;
     allocations.emplace_back(0x20, bth_header(2, 6, 0x40));
     if (name.empty()) {
-        records.emplace_back(0x36DA, 0x000B, 1);
+        records.emplace_back(uint16_t{0x36DA}, uint16_t{0x000B}, 1u);
     } else {
-        records.emplace_back(0x3001, 0x001F, 0x60);
-        records.emplace_back(0x36DA, 0x000B, 1);
+        records.emplace_back(uint16_t{0x3001}, uint16_t{0x001F}, 0x60u);
+        records.emplace_back(uint16_t{0x36DA}, uint16_t{0x000B}, 1u);
     }
     allocations.emplace_back(0x40, pc_records(records));
     if (!name.empty()) {
@@ -190,8 +190,9 @@ std::vector<uint8_t> folder_pc_block(const std::u16string &name) {
 // value is empty. This is what the root folder of a real OST looks like.
 std::vector<uint8_t> folder_pc_block_empty_name() {
     std::vector<std::tuple<uint16_t, uint16_t, uint32_t>> records;
-    records.emplace_back(0x3001, 0x001F, 0); // dwValueHnid 0: the property is there and the value is empty
-    records.emplace_back(0x36DA, 0x000B, 1);
+    records.emplace_back(uint16_t{0x3001}, uint16_t{0x001F},
+                         0u); // dwValueHnid 0: the property is there and the value is empty
+    records.emplace_back(uint16_t{0x36DA}, uint16_t{0x000B}, 1u);
     return make_hn(ltp::kClientSigPc, 0x20, {
         {0x20, bth_header(2, 6, 0x40)},
         {0x40, pc_records(records)},

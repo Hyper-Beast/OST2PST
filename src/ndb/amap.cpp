@@ -29,15 +29,6 @@ bool amap_bit_set(const uint8_t *bits, uint64_t index, AMapBitOrder order) {
     return (bits[byte] & mask) != 0;
 }
 
-std::vector<uint64_t> amap_region_offsets(FileProfile profile, uint64_t ib_amap_last) {
-    std::vector<uint64_t> offsets;
-    const uint64_t interval = amap_interval(profile);
-    for (uint64_t ib = amap_first_offset(profile); ib <= ib_amap_last; ib += interval) {
-        offsets.push_back(ib);
-    }
-    return offsets;
-}
-
 uint64_t amap_first_unit(FileProfile profile, uint64_t region_ib) {
     // [MS-PST] 2.2.2.7.2: the region's first bit maps the first allocation unit of its own data section.
     return region_ib / block_granularity(profile);

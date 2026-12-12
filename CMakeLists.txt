@@ -103,10 +103,23 @@ add_library(ost2pst_cli STATIC src/cli/read_only.cpp)
 target_link_libraries(ost2pst_cli PUBLIC ost2pst_msg)
 
 add_library(ost2pst_gui_protocol STATIC src/gui/protocol.cpp)
+target_include_directories(ost2pst_gui_protocol PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/gui")
 add_library(ost2pst_gui_events STATIC src/cli/gui_events.cpp)
 target_link_libraries(ost2pst_gui_events PUBLIC ost2pst_gui_protocol ost2pst_util)
 add_library(ost2pst_converter STATIC src/cli/ost2pst.cpp src/cli/full_conversion.cpp)
 target_link_libraries(ost2pst_converter PUBLIC ost2pst_cli ost2pst_gui_events)
+target_include_directories(ost2pst_converter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/cli")
+add_library(OST2PST::Converter ALIAS ost2pst_converter)
+if(WIN32)
+  target_link_libraries(ost2pst_cli PUBLIC psapi)
+  target_link_libraries(ost2pst_converter PRIVATE ole32)
+endif()
+
+# Consumers own their executables, UI, resources and test registration.
+if(NOT PROJECT_IS_TOP_LEVEL)
+  return()
+endif()
+target_compile_definitions(ost2pst_converter PRIVATE OST2PST_STANDALONE_RECOVERY)
 
 if(OST2PST_BUILD_GUI)
   if(NOT WIN32)
@@ -131,7 +144,6 @@ target_link_libraries(ostinfo PRIVATE ost2pst_cli)
 
 # ostinfo --ndb reports peak RSS, which needs the process memory counters API.
 if(WIN32)
-  target_link_libraries(ost2pst_cli PUBLIC psapi)
   target_link_libraries(ostinfo PRIVATE psapi)
   target_link_libraries(ost2pst PRIVATE psapi)
 endif()

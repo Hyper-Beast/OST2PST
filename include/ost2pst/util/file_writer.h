@@ -37,6 +37,9 @@ class FileWriter final : public RandomAccessFile {
 
     static Result<FileWriter> create_new(const std::wstring& path);
     static Result<FileWriter> create_temporary(const std::wstring& path);
+    // The caller retains the exclusive publication handle, but must not seek it
+    // while this duplicate is used as the random-access writer.
+    static Result<FileWriter> duplicate_empty_output(void* handle);
     static Result<FileWriter> open_existing(const std::wstring& path);
     // Run-owned files must have one link and may not be reparse points or directories.
     static Result<FileWriter> open_private_existing(const std::wstring& path);

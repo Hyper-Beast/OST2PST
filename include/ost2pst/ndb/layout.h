@@ -52,6 +52,7 @@ constexpr uint64_t kBSentinelOffset = 0x200;        // [MS-PST] 2.2.2.1 bSentine
 constexpr uint8_t kBSentinelValue = 0x80;           // [MS-PST] 2.2.2.1 bSentinel MUST be 0x80
 constexpr uint64_t kBCryptMethodOffset = 0x201;     // [MS-PST] 2.2.2.1 bCryptMethod
 constexpr uint8_t kCryptMethodNone = 0x00;          // [MS-PST] 2.2.2.1 bCryptMethod 0x00 = no obfuscation
+constexpr uint8_t kCryptMethodPermute = 0x01;       // [MS-PST] 5.1: external-block substitution
 constexpr uint64_t kBidNextBOffset = 0x204;         // [MS-PST] 2.2.2.1 bidNextB
 constexpr uint64_t kDwCRCFullOffset = 0x20C;        // [MS-PST] 2.2.2.1 dwCRCFull
 constexpr uint64_t kCrcFullStart = 0x008;           // [MS-PST] 2.2.2.1 dwCRCFull starts at wMagicClient

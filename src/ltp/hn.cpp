@@ -265,7 +265,7 @@ Result<HnPageMap> decode_hn_page_map(ByteView block, uint64_t ib_hnpm) {
     // heaps, each with rgibAlloc[0] == ibHnpm, the shape 2.3.1.5 gives a block that holds no items
     // (DEVELOPMENT.md).
     const uint64_t table_bytes =
-        static_cast<uint64_t>(c_alloc + 1) * kHnPageMapEntrySize;
+        (static_cast<uint64_t>(c_alloc) + 1) * kHnPageMapEntrySize;
     if (block.size() - map_at < kHnPageMapHeaderSize + table_bytes) {
         return make_error(ErrorKind::kTruncated, "HNPAGEMAP.rgibAlloc",
                           map.base + kHnPageMapHeaderSize, table_bytes,
@@ -273,7 +273,7 @@ Result<HnPageMap> decode_hn_page_map(ByteView block, uint64_t ib_hnpm) {
     }
 
     map.offsets.reserve(c_alloc + 1);
-    for (uint16_t index = 0; index <= c_alloc; ++index) {
+    for (uint32_t index = 0; index <= c_alloc; ++index) {
         uint16_t offset = 0;
         const uint64_t at = map_at + kHnPageMapHeaderSize + index * kHnPageMapEntrySize;
         if (!take(block.u16(at), offset, "HNPAGEMAP.rgibAlloc", failure)) {

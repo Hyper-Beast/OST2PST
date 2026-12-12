@@ -35,6 +35,11 @@ private:
 // ([MS-PST] 2.3.1.6.2 / 2.3.1.5). Each block carries its own HNHDR-shaped, HNPAGEHDR-shaped or
 // HNBITMAPHDR-shaped header, so each one answers for its own allocations.
 struct HnFragment {
+    HnFragment() = default;
+    HnFragment(HnFragment&&) noexcept = default;
+    HnFragment& operator=(HnFragment&&) noexcept = default;
+    HnFragment(const HnFragment&) = delete;
+    HnFragment& operator=(const HnFragment&) = delete;
     // A BlockSource reuses one buffer, so a raw block's bytes are copied here and block.raw_block is
     // re-aimed at the copy. A compressed block already owns what it inflated to.
     std::vector<uint8_t> owned;

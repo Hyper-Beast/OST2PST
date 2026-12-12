@@ -91,7 +91,7 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
             continue;
         }
 
-        Status read = file.read_at(entry.ib, buffer.data(), buffer.size());
+        Status read = file.read_at(entry.ib, buffer.data(), static_cast<size_t>(footprint));
         if (!read) {
             return read.error();
         }
@@ -142,6 +142,11 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
         }
 
         // [MS-PST] 2.2.2.8.1: dwCRC covers only the cb raw data bytes; padding is not part of it.
+        if (trailer.cb > trailer_at) {
+            failures.add(entry.ib + trailer_at, "BLOCKTRAILER.cb", trailer.cb,
+                         "declared payload overlaps or exceeds the trailer");
+            continue;
+        }
         tally_crc(blocks.crc_variants, trailer.dw_crc,
                   ByteView(buffer.data(), trailer.cb, entry.ib));
         if (util::crc32(ByteView(buffer.data(), trailer.cb, entry.ib)) == trailer.dw_crc) {
@@ -245,7 +250,7 @@ Status scan_amap(const util::FileReader& file, FileProfile profile, const Header
         ++amap.last_region_matches_ib_amap_last;
     } else {
         failures.add(header.root.ib_amap_last, "ROOT.ibAMapLast", header.root.ib_amap_last,
-                     "the AMap chain ends at 0x" + std::to_string(last_ib));
+                     "the AMap chain ends at byte " + std::to_string(last_ib));
     }
     return Status();
 }

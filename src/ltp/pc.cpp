@@ -52,7 +52,8 @@ Result<PcRecord> decode_pc_record(ByteView record) {
 }
 
 Status read_pc(const HnHeader &hn_header, ndb::FileProfile profile, HeapSource &source,
-               const PcCallback &callback, BthStats &stats, ndb::FailureLog &failures) {
+               const PcCallback &callback, BthStats &stats, ndb::FailureLog &failures,
+               const std::function<bool(uint16_t)>& selected_key) {
     // [MS-PST] 2.3.3: the existence of a PC is announced at the HN level by bClientSig == bTypePC.
     if (hn_header.b_client_sig != kClientSigPc) {
         return make_error(ErrorKind::kBadField, "HNHDR.bClientSig", 0, hn_header.b_client_sig,
@@ -80,6 +81,9 @@ Status read_pc(const HnHeader &hn_header, ndb::FileProfile profile, HeapSource &
     }
 
     return walk_bth(header.value(), profile, source, [&](const BthLeafRecord &leaf) {
+        // walk_bth has checked the full entry and cbKey==2 above. Still traverse
+        // every leaf (including unordered producer output), but decode only requested IDs.
+        if(selected_key && !selected_key(uint16_t(leaf.key.data()[0] | (uint16_t(leaf.key.data()[1])<<8)))) return true;
         // The key and the data of a BTH record are adjacent ([MS-PST] 2.3.2.3), so the whole record is
         // the two windows joined at the record's own absolute offset.
         const ByteView whole(leaf.key.data(), leaf.key.size() + leaf.data.size(), leaf.offset);

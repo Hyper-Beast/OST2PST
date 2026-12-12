@@ -6,12 +6,18 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 fail=0
 
 forbid() { # <scope> <pattern> <why>
-    local scope="$1" pattern="$2" why="$3"
+    local scope="$1" pattern="$2" why="$3" matches status
     [ -d "$scope" ] || return 0
-    if rg --no-messages -n "$pattern" "$scope" >/dev/null 2>&1; then
+    if matches=$(rg -n "$pattern" "$scope"); then
         echo "LAYER VIOLATION ($why) in $scope:"
-        rg --no-messages -n "$pattern" "$scope"
+        printf '%s\n' "$matches"
         fail=1
+    else
+        status=$?
+        if [ "$status" -ne 1 ]; then
+            echo "Layer check failed in $scope (rg exit $status)" >&2
+            fail=1
+        fi
     fi
 }
 

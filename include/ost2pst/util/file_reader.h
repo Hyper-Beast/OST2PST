@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "ost2pst/util/status.h"
@@ -37,6 +38,8 @@ class FileReader {
     // open for writing. Unsupported platforms return an explicit refusal.
     static Result<FileReader> open_stable(const std::wstring& path);
     Result<FileIdentity> identity() const;
+    // Read-only pages of this exact handle, independent of its current seek position.
+    Result<std::shared_ptr<const uint8_t>> map_readonly() const;
 
     bool is_open() const { return handle_ != nullptr; }
     uint64_t size() const { return size_; }

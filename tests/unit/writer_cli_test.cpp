@@ -372,14 +372,15 @@ void test_a_recipient_table_that_cannot_read_exits_nonzero() {
 ost2pst::msg::SubsetReport read_subset(const std::string& path, uint32_t folder_nid = 0x8082);
 
 void test_attachment_payload_failure_and_absence() {
-    for (const int method : {0, 1, 6}) {
+    for (const auto [method, empty_object] :
+         {std::pair{0, false}, {1, false}, {6, false}, {6, true}}) {
         const bool has_payload = method != 0;
         writer::StoreRequest request = one_recipient_request();
         writer::ContentMessage& message = request.folders[0].messages[0];
         writer::ContentAttachment attachment;
         attachment.has_payload = method == 1;
         attachment.has_object_payload = method == 6;
-        if (has_payload) {
+        if (has_payload && !empty_object) {
             attachment.payload = blob(57, 0x5A);
         }
         attachment.properties.push_back(
@@ -395,7 +396,7 @@ void test_attachment_payload_failure_and_absence() {
             return;
         }
         writer::StoreOutcome outcome = built.take();
-        const std::string stem = method == 6
+        const std::string stem = empty_object ? "writer_cli_empty_object" : method == 6
                                      ? "writer_cli_object"
                                      : (has_payload ? "writer_cli_payload" : "writer_cli_absent");
         const std::string source = stem + ".pst";
@@ -410,6 +411,14 @@ void test_attachment_payload_failure_and_absence() {
         expect_text(good, "CONVERSION RESULT: complete");
         if (!has_payload) {
             expect_text(good, "1 objects read, 1 written, 1");
+            continue;
+        }
+        if (empty_object) {
+            auto result = read_subset(output);
+            TEST_CHECK(result.attachments_opaque == 1 && !result.messages.empty() &&
+                       !result.messages.front().attachments.empty() &&
+                       result.messages.front().attachments.front().object_data_read &&
+                       result.messages.front().attachments.front().object_data.empty());
             continue;
         }
         expect_text(good, "57 bytes read from the source, 57 written");

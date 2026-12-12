@@ -211,6 +211,8 @@ Status OutcomeLedger::accept(size_t record, const util::Sha256Digest& key,
     case ItemStatus::kFailed:
         terminal = &next.failed;
         break;
+    default:
+        return invalid("outcome.status",value.item.source_nid,"unknown terminal outcome");
     }
     if (!add(*terminal, 1) || !add(next.terminal, 1) || !add(next.source, value.source) ||
         !add(next.committed, value.committed) || !add(next.source_gaps, value.source_gaps) ||

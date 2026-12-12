@@ -75,6 +75,14 @@ util::Result<uint64_t> stream_data_tree(BlockSource& blocks, uint64_t root_bid,
                                         ndb::FileProfile profile, DataTreeCounters& counters,
                                         ndb::FailureLog& failures, const DataVisitor& visitor);
 
+// Same complete walk; also supplies each external BID in logical leaf order, for
+// a caller that needs to re-open selected heap pages on the same frozen source.
+using DataLeafVisitor = std::function<util::Status(uint64_t, util::ByteView)>;
+util::Result<uint64_t> stream_data_tree_leaves(BlockSource& blocks, uint64_t root_bid,
+                                               ndb::FileProfile profile, DataTreeCounters& counters,
+                                               ndb::FailureLog& failures,
+                                               const DataLeafVisitor& visitor);
+
 // Adds one pass's counters into another so a walk that flattens trees through several seams (a
 // node's own data block, then a subnode value) still reports one total.
 void merge_data_tree_counters(DataTreeCounters& into, const DataTreeCounters& from);

@@ -68,6 +68,8 @@ const uint8_t kLongCode[] = {0x78, 0x9C, 0x05, 0xE0, 0x01, 0x90, 0x24, 0x49, 0x9
 void check_adler32() {
     // [RFC 1950] A.3: Adler-32("") = 1 and Adler-32("Wikipedia") = 0x11E60398.
     TEST_EQ(ost2pst::util::adler32(ByteView()), 0x00000001u, "adler32 of nothing");
+    const std::vector<uint8_t> worst_case(11105,0xff);
+    TEST_EQ(ost2pst::util::adler32(view(worst_case)),0x37a33825u,"adler32 across two reduction boundaries");
     const std::string wikipedia = "Wikipedia";
     TEST_EQ(ost2pst::util::adler32(view(reinterpret_cast<const uint8_t *>(wikipedia.data()),
                                        wikipedia.size())),
@@ -133,6 +135,9 @@ void check_roundtrip() {
 
 // The same bytes without the wrapper: what a raw DEFLATE reader has to handle.
 void check_raw_deflate() {
+    const uint8_t empty_stored[] = {1, 0, 0, 255, 255};
+    auto empty = ost2pst::util::inflate_deflate(view(empty_stored, sizeof(empty_stored)));
+    TEST_CHECK(empty.ok() && empty.value().empty());
     Result<std::vector<uint8_t>> stored =
         ost2pst::util::inflate_deflate(view(kStored + 2, sizeof(kStored) - 2 - 4));
     TEST_OK(stored, "raw stored");

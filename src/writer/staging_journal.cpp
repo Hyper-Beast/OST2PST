@@ -41,7 +41,7 @@ bool valid_outcome(uint32_t value) {
 Result<Sha256Digest> hash_range(const RandomAccessFile& file, uint64_t offset, uint64_t length) {
     if (offset > file.size() || length > file.size() - offset)
         return invalid("staging.data_range", offset, length);
-    std::array<uint8_t, 65536> buffer{};
+    std::vector<uint8_t> buffer(65536);
     Sha256 digest;
     for (uint64_t done = 0; done < length;) {
         const auto count = static_cast<size_t>(std::min<uint64_t>(buffer.size(), length - done));

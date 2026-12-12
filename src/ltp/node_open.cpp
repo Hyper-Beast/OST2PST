@@ -60,7 +60,7 @@ NodeOpen open_node(BlockSource& blocks, ndb::FileProfile profile, uint64_t nid, 
                    NodeHeap& node, LtpHeapCounters& counters, DataTreeCounters& data_trees,
                    std::map<std::string, uint64_t>& errors, LtpFindingTally* findings,
                    ndb::FailureLog& failures, util::ByteBudget* workspace) {
-    node = NodeHeap{};
+    node.reset();
     node.bid = bid;
     // The error tally counts a field; the finding says which node it happened to and which of the
     // three classes it belongs to. A caller that re-opens a node the census already classified (the

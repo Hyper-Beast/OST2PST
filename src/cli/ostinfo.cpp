@@ -1617,6 +1617,388 @@ void print_subset(const ost2pst::msg::SubsetReport& report,
            u64(blocks.out_of_range), u64(blocks.data_bytes));
 }
 
+int run_probe(const FileReader& file, const std::string& shown_path,
+              const ProbeOptions& probe_options) {
+    ost2pst::util::Result<ProbeReport> probed = ost2pst::ndb::probe_file(file, probe_options);
+    if (!probed.ok()) {
+        std::fprintf(stderr, "probe failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(probed.error()).c_str());
+        return ost2pst::cli::input_error_exit(probed.error());
+    }
+    const ProbeReport& report = probed.value();
+    print_header(report.header);
+    print_root(report.header.root, file.size());
+    print_header_crcs(report.header_crcs);
+    if (report.refusal) {
+        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*report.refusal).c_str());
+        printf("\nRESULT: refused\n");
+        return kExitRefusal;
+    }
+    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(report.profile));
+    printf("  evidence          %s\n", report.profile_evidence.c_str());
+    print_blocks(report.counters.blocks, report.profile, probe_options);
+    print_amap(report.counters.amap, report.profile, probe_options);
+    print_grid(report.counters.grid, report.profile);
+    print_btree("BBT", report.counters.bbt);
+    printf("  BBT index         %llu blocks over %llu allocation units\n",
+           static_cast<unsigned long long>(report.counters.bbt_index_entries),
+           static_cast<unsigned long long>(report.counters.blocks.units_marked));
+    print_btree("NBT", report.counters.nbt);
+    printf("  NBT entries       %llu, bidData missing %llu, bidSub missing %llu\n",
+           static_cast<unsigned long long>(report.counters.nbt_entries),
+           static_cast<unsigned long long>(report.counters.nbt_bid_data_missing),
+           static_cast<unsigned long long>(report.counters.nbt_bid_sub_missing));
+    printf("DENSITY LIST\n  valid pages       %llu, at the profile offset %llu\n",
+           static_cast<unsigned long long>(report.counters.dlist_pages),
+           static_cast<unsigned long long>(report.counters.dlist_at_expected_offset));
+    printf("CRC VARIANT TALLY (matches / total for each seed and complement reading)\n");
+    print_tally("blocks", report.counters.blocks.crc_variants);
+    print_tally("BBT pages", report.counters.bbt.crc_variants);
+    print_tally("NBT pages", report.counters.nbt.crc_variants);
+    print_tally("AMap pages", report.counters.amap.crc_variants);
+    print_tally("grid candidates", report.counters.grid.crc_variants);
+    print_failures(report.failure_total, report.failures);
+    printf("\nRESULT: %s\n", report.clean ? "clean" : "findings present");
+    return report.clean ? kExitOk : kExitCorrupt;
+}
+
+int run_inventory(const FileReader& file, const std::string& shown_path,
+                  const LtpReadOptions& ltp_options,
+                  const ost2pst::msg::InventoryOptions& inventory_options) {
+    // The inventory is a layer above the census: it reads the file once through read_ltp, then
+    // opens only the nodes a Message object's bidSub names, resolving them through the BBT
+    // index the census already built.
+    const auto started = std::chrono::steady_clock::now();
+    ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, ltp_options);
+    if (!read.ok()) {
+        std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(read.error()).c_str());
+        return ost2pst::cli::input_error_exit(read.error());
+    }
+    const LtpReadReport& census = read.value();
+    print_header(census.header);
+    print_root(census.header.root, file.size());
+    if (census.refusal) {
+        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*census.refusal).c_str());
+        printf("\nRESULT: refused\n");
+        return kExitRefusal;
+    }
+    ost2pst::ndb::BlockReadCounters block_counters;
+    ost2pst::ndb::FailureLog block_failures(1);
+    ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
+                                         block_failures);
+    // The block source and the failure log belong to this seam, and the inventory reads through
+    // them. Handing over references is what lets the verdict below see a block the file itself
+    // could not supply instead of only the ones the inventory noticed while opening nodes.
+    const ost2pst::msg::InventoryUpstream upstream{&block_counters, &block_failures};
+    ost2pst::util::Result<ost2pst::msg::InventoryReport> built =
+        ost2pst::msg::build_inventory(census, blocks, inventory_options, upstream);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (!built.ok()) {
+        std::fprintf(stderr, "inventory failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(built.error()).c_str());
+        return ost2pst::cli::input_error_exit(built.error());
+    }
+    const ost2pst::msg::InventoryReport& report = built.value();
+    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(census.profile));
+    printf("  evidence          %s\n", census.profile_evidence.c_str());
+    print_inventory(report);
+    print_ltp_findings(census.findings);
+    printf("RESOURCES\n");
+    printf("  peak RSS          %llu bytes (%.1f MiB)\n",
+           static_cast<unsigned long long>(peak_working_set_bytes()),
+           static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
+    printf("  wall time         %.2f s\n", seconds);
+    // "clean" here is the inventory's own verdict, not a pair of counters picked at the print
+    // site: every structure this run opened decoded, every list it counted was read to the end,
+    // every block the index named was there, and no cap stopped a scan. A mailbox whose
+    // messages have no body form, or whose attachments have no size, is incomplete rather than
+    // corrupt -- the COMPLETENESS section says how much -- so those counts never turn this line
+    // red. A decode failure, a walk that came back short, a block the file could not supply, a
+    // cap that stopped a scan, or a value a record named that this reader could not get always
+    // does.
+    const ost2pst::msg::InventoryStatus& status = report.status;
+    printf("\nRESULT: %s (%llu decode failures, %llu logged findings, %llu unreadable blocks,"
+           " %llu incomplete walks, %llu scans capped, %llu unreadable content, %llu messages,"
+           " %llu attached messages, %llu FAI entries, %llu attachments, %llu folders)\n",
+           status.clean ? "clean" : "findings present",
+           static_cast<unsigned long long>(status.decode_failures),
+           static_cast<unsigned long long>(status.logged_findings),
+           static_cast<unsigned long long>(status.blocks_unreadable),
+           static_cast<unsigned long long>(status.walks_incomplete),
+           static_cast<unsigned long long>(status.scans_capped),
+           static_cast<unsigned long long>(status.content_unreadable),
+           static_cast<unsigned long long>(report.messages.nodes),
+           static_cast<unsigned long long>(report.embedded.nodes),
+           static_cast<unsigned long long>(report.associated.nodes),
+           static_cast<unsigned long long>(report.attachments.nodes_opened),
+           static_cast<unsigned long long>(report.folders.size()));
+    return status.clean ? kExitOk : kExitCorrupt;
+}
+
+int run_subset(const FileReader& file, const std::string& shown_path,
+               const LtpReadOptions& ltp_options, const ost2pst::msg::SubsetOptions& subset_options,
+               uint64_t subset_nid) {
+    // A folder conversion needs the NID map and the BBT index the LTP read builds, but not the
+    // census of every data block or the folder walk: the extractor opens only the nodes this
+    // folder names.
+    LtpReadOptions options = ltp_options;
+    options.scan_blocks = false;
+    options.build_folders = false;
+    options.dump_requested = false;
+    const auto started = std::chrono::steady_clock::now();
+    ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, options);
+    if (!read.ok()) {
+        std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(read.error()).c_str());
+        return ost2pst::cli::input_error_exit(read.error());
+    }
+    const LtpReadReport& census = read.value();
+    print_header(census.header);
+    print_root(census.header.root, file.size());
+    if (census.refusal) {
+        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*census.refusal).c_str());
+        printf("\nRESULT: refused\n");
+        return kExitRefusal;
+    }
+    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(census.profile));
+    printf("  evidence          %s\n", census.profile_evidence.c_str());
+    printf("NBT               %llu entries indexed\n",
+           static_cast<unsigned long long>(census.nodes.size()));
+    // The named identities the subset report resolves are the Name-to-ID Map's, so the map's
+    // own state belongs next to them.
+    print_ltp_npm(census);
+
+    ost2pst::ndb::BlockReadCounters block_counters;
+    ost2pst::ndb::FailureLog block_failures(20);
+    ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
+                                         block_failures);
+    const ost2pst::util::Result<ost2pst::msg::SubsetReport> built =
+        ost2pst::msg::build_subset(census, blocks, subset_nid, subset_options);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (!built.ok()) {
+        std::fprintf(stderr, "subset read failed on %s folder 0x%llX: %s\n", shown_path.c_str(),
+                     static_cast<unsigned long long>(subset_nid),
+                     ost2pst::util::format_error(built.error()).c_str());
+        return ost2pst::cli::input_error_exit(built.error());
+    }
+    const ost2pst::msg::SubsetReport& report = built.value();
+    print_subset(report, block_counters, subset_options);
+    printf("RESOURCES\n");
+    printf("  peak RSS          %llu bytes (%.1f MiB)\n",
+           static_cast<unsigned long long>(peak_working_set_bytes()),
+           static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
+    printf("  wall time         %.2f s\n", seconds);
+    // A subset is clean when everything the extractor tried to read did read and every Message
+    // object it read carries the Recipient Table [MS-PST] 2.4.5 marks Required: Y. A cap is not
+    // corruption, but it means the folder was not read whole, so the verdict names it either
+    // way.
+    const uint64_t extraction_failures =
+        report.messages_without_pc + report.recipient_table_failures +
+        report.attachment_table_failures + report.attachment_pc_failures +
+        report.subnode_walk_failures + report.subnode_walks_incomplete +
+        report.row_index_walks_incomplete + report.matrix_short_blocks +
+        report.attachments_with_unread_object +
+        (report.object_values > report.object_values_carried
+             ? report.object_values - report.object_values_carried
+             : 0);
+    const bool clean = report.folder.pc_read && report.messages_skipped == 0 &&
+                       report.unreadable_values == 0 && report.rows_without_cells == 0 &&
+                       report.messages_with_recipient_table ==
+                           report.messages_read + report.attachments_embedded &&
+                       extraction_failures == 0;
+    printf(
+        "\nRESULT: %s (%llu messages read, %llu skipped%s, %llu values carried, %llu with "
+        "no value,"
+        " %llu not readable, %llu rows without cells,\n"
+        "         %llu extraction failures: %llu tables, %llu subnode walks, %llu attached "
+        "Messages)\n",
+        clean ? "clean" : "findings present", static_cast<unsigned long long>(report.messages_read),
+        static_cast<unsigned long long>(report.messages_skipped), report.capped ? ", capped" : "",
+        static_cast<unsigned long long>(report.values_read),
+        static_cast<unsigned long long>(report.values_absent),
+        static_cast<unsigned long long>(report.unreadable_values),
+        static_cast<unsigned long long>(report.rows_without_cells),
+        static_cast<unsigned long long>(extraction_failures),
+        static_cast<unsigned long long>(report.recipient_table_failures +
+                                        report.attachment_table_failures),
+        static_cast<unsigned long long>(report.subnode_walk_failures +
+                                        report.subnode_walks_incomplete +
+                                        report.row_index_walks_incomplete),
+        static_cast<unsigned long long>(report.attachments_with_unread_object +
+                                        (report.object_values > report.object_values_carried
+                                             ? report.object_values - report.object_values_carried
+                                             : 0)));
+    return clean ? kExitOk : kExitCorrupt;
+}
+
+int run_subtree(const FileReader& file, const std::string& shown_path,
+                const LtpReadOptions& ltp_options, uint64_t subtree_nid) {
+    // The dump needs the NID map and the BBT index the LTP read builds, but not the census of
+    // every data block or the folder walk: it opens only the nodes it describes.
+    LtpReadOptions options = ltp_options;
+    options.scan_blocks = false;
+    options.build_folders = false;
+    options.dump_requested = false;
+    const auto started = std::chrono::steady_clock::now();
+    ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, options);
+    if (!read.ok()) {
+        std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(read.error()).c_str());
+        return ost2pst::cli::input_error_exit(read.error());
+    }
+    const LtpReadReport& census = read.value();
+    print_header(census.header);
+    print_root(census.header.root, file.size());
+    if (census.refusal) {
+        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*census.refusal).c_str());
+        printf("\nRESULT: refused\n");
+        return kExitRefusal;
+    }
+    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(census.profile));
+    printf("  evidence          %s\n", census.profile_evidence.c_str());
+    printf("NBT               %llu entries indexed\n",
+           static_cast<unsigned long long>(census.nodes.size()));
+
+    ost2pst::ndb::BlockReadCounters block_counters;
+    ost2pst::ndb::FailureLog block_failures(20);
+    ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
+                                         block_failures);
+    ost2pst::ltp::SubtreeDumpOptions dump_options;
+    const ost2pst::util::Result<ost2pst::ltp::SubtreeDump> dumped =
+        ost2pst::ltp::dump_subtree(census.nodes, blocks, census.profile, subtree_nid, dump_options);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (!dumped.ok()) {
+        std::fprintf(stderr, "subtree dump failed on %s nid 0x%llX: %s\n", shown_path.c_str(),
+                     static_cast<unsigned long long>(subtree_nid),
+                     ost2pst::util::format_error(dumped.error()).c_str());
+        return ost2pst::cli::input_error_exit(dumped.error());
+    }
+    const ost2pst::ltp::SubtreeDump& dump = dumped.value();
+    print_subtree(dump, block_counters);
+    printf("RESOURCES\n");
+    printf("  peak RSS          %llu bytes (%.1f MiB)\n",
+           static_cast<unsigned long long>(peak_working_set_bytes()),
+           static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
+    printf("  wall time         %.2f s\n", seconds);
+    // A dump is clean when every block it opened decoded and every list it walked ran to the
+    // end. A cap that cut a list short is not corruption, but it does mean the dump is not the
+    // whole answer.
+    const bool clean = dump.failure_total == 0 && dump.stats.blocks_bad == 0 &&
+                       !dump.stats.stopped_early && !dump.capped;
+    printf("\nRESULT: %s (%llu logged findings, %llu bad subnode blocks, %llu blocks not flagged"
+           " Internal, %llu blocks not indexed%s)\n",
+           clean ? "clean" : "findings present",
+           static_cast<unsigned long long>(dump.failure_total),
+           static_cast<unsigned long long>(dump.stats.blocks_bad),
+           static_cast<unsigned long long>(dump.stats.blocks_not_internal),
+           static_cast<unsigned long long>(block_counters.not_indexed),
+           dump.capped ? ", dump capped" : "");
+    return clean ? kExitOk : kExitCorrupt;
+}
+
+int run_ltp(const FileReader& file, const std::string& shown_path,
+            const LtpReadOptions& ltp_options) {
+    const auto started = std::chrono::steady_clock::now();
+    ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, ltp_options);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (!read.ok()) {
+        std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(read.error()).c_str());
+        return ost2pst::cli::input_error_exit(read.error());
+    }
+    const LtpReadReport& report = read.value();
+    print_header(report.header);
+    print_root(report.header.root, file.size());
+    if (report.refusal) {
+        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*report.refusal).c_str());
+        printf("\nRESULT: refused\n");
+        return kExitRefusal;
+    }
+    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(report.profile));
+    printf("  evidence          %s\n", report.profile_evidence.c_str());
+    print_btree("BBT", report.bbt);
+    print_btree("NBT", report.nbt);
+    print_ltp_nids(report);
+    print_ltp_heap(report.heap);
+    print_ltp_data_trees(report.data_trees, report.subnodes);
+    print_ltp_pcs(report.pcs);
+    print_ltp_tcs(report.tcs);
+    printf("INTERNAL STRUCTURES\n");
+    printf("  GUID maps         %llu read, %llu records\n",
+           static_cast<unsigned long long>(report.guid_maps_read),
+           static_cast<unsigned long long>(report.guid_map_records));
+    printf("  Search Activity   %s, %llu NIDs\n", report.sal_read ? "read" : "not read",
+           static_cast<unsigned long long>(report.search_activity_nids.size()));
+    print_ltp_npm(report);
+    print_ltp_smq(report);
+    print_ltp_folders(report.folders, report.folder_stats);
+    print_ltp_dump(report);
+    print_ltp_errors(report.errors);
+    print_ltp_findings(report.findings);
+    printf("RESOURCES\n");
+    printf("  peak RSS          %llu bytes (%.1f MiB)\n",
+           static_cast<unsigned long long>(peak_working_set_bytes()),
+           static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
+    printf("  wall time         %.2f s\n", seconds);
+    print_failures(report.failure_total, report.failures);
+    uint64_t tallied_field_errors = 0;
+    for (const auto& item : report.errors) {
+        tallied_field_errors += item.second;
+    }
+    // "clean" says every structure the reader opened decoded; it never claims the file was read
+    // completely, so the counts that say what was not read ride on the same line. Every number
+    // names a section printed above it, so nothing counted anywhere can hide behind the word.
+    printf("\nRESULT: %s (%llu decode failures, %llu logged findings, %llu tallied field errors, "
+           "%llu structures not read)\n",
+           report.clean ? "clean" : "findings present",
+           static_cast<unsigned long long>(report.findings.decode_failures),
+           static_cast<unsigned long long>(report.failure_total),
+           static_cast<unsigned long long>(tallied_field_errors),
+           static_cast<unsigned long long>(report.findings.documented_non_heap +
+                                           report.findings.unsupported));
+    return report.clean ? kExitOk : kExitCorrupt;
+}
+
+int run_ndb(const FileReader& file, const std::string& shown_path,
+            const NdbReadOptions& ndb_options) {
+    // M1 exit criteria are a wall-clock budget and a peak-RSS budget, so both are measured around
+    // the read itself rather than inferred afterwards.
+    const auto started = std::chrono::steady_clock::now();
+    ost2pst::util::Result<NdbReadReport> read = ost2pst::ndb::read_ndb(file, ndb_options);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (!read.ok()) {
+        std::fprintf(stderr, "ndb read failed on %s: %s\n", shown_path.c_str(),
+                     ost2pst::util::format_error(read.error()).c_str());
+        return ost2pst::cli::input_error_exit(read.error());
+    }
+    const NdbReadReport& report = read.value();
+    print_header(report.header);
+    print_root(report.header.root, file.size());
+    print_header_crcs(report.header_crcs);
+    if (report.refusal) {
+        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*report.refusal).c_str());
+        printf("\nRESULT: refused\n");
+        return kExitRefusal;
+    }
+    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(report.profile));
+    printf("  evidence          %s\n", report.profile_evidence.c_str());
+    print_btree("BBT", report.bbt);
+    print_ndb_index(report);
+    print_btree("NBT", report.nbt);
+    print_ndb_nbt(report);
+    print_ndb_blocks(report.blocks);
+    print_ndb_coverage(report, peak_working_set_bytes(), seconds);
+    print_failures(report.failure_total, report.failures);
+    printf("\nRESULT: %s\n", report.clean ? "clean" : "findings present");
+    return report.clean ? kExitOk : kExitCorrupt;
+}
+
 int wmain(int argc, wchar_t** argv) {
     ProbeOptions probe_options;
     NdbReadOptions ndb_options;
@@ -1655,382 +2037,24 @@ int wmain(int argc, wchar_t** argv) {
     printf("  file size         %llu bytes\n", static_cast<unsigned long long>(file.size()));
 
     if (action == kActionProbe) {
-        ost2pst::util::Result<ProbeReport> probed = ost2pst::ndb::probe_file(file, probe_options);
-        if (!probed.ok()) {
-            std::fprintf(stderr, "probe failed on %s: %s\n", shown_path.c_str(),
-                         ost2pst::util::format_error(probed.error()).c_str());
-            return ost2pst::cli::input_error_exit(probed.error());
-        }
-        const ProbeReport& report = probed.value();
-        print_header(report.header);
-        print_root(report.header.root, file.size());
-        print_header_crcs(report.header_crcs);
-        if (report.refusal) {
-            printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*report.refusal).c_str());
-            printf("\nRESULT: refused\n");
-            return kExitRefusal;
-        }
-        printf("PROFILE\n  detected          %s\n",
-               ost2pst::ndb::file_profile_name(report.profile));
-        printf("  evidence          %s\n", report.profile_evidence.c_str());
-        print_blocks(report.counters.blocks, report.profile, probe_options);
-        print_amap(report.counters.amap, report.profile, probe_options);
-        print_grid(report.counters.grid, report.profile);
-        print_btree("BBT", report.counters.bbt);
-        printf("  BBT index         %llu blocks over %llu allocation units\n",
-               static_cast<unsigned long long>(report.counters.bbt_index_entries),
-               static_cast<unsigned long long>(report.counters.blocks.units_marked));
-        print_btree("NBT", report.counters.nbt);
-        printf("  NBT entries       %llu, bidData missing %llu, bidSub missing %llu\n",
-               static_cast<unsigned long long>(report.counters.nbt_entries),
-               static_cast<unsigned long long>(report.counters.nbt_bid_data_missing),
-               static_cast<unsigned long long>(report.counters.nbt_bid_sub_missing));
-        printf("DENSITY LIST\n  valid pages       %llu, at the profile offset %llu\n",
-               static_cast<unsigned long long>(report.counters.dlist_pages),
-               static_cast<unsigned long long>(report.counters.dlist_at_expected_offset));
-        printf("CRC VARIANT TALLY (matches / total for each seed and complement reading)\n");
-        print_tally("blocks", report.counters.blocks.crc_variants);
-        print_tally("BBT pages", report.counters.bbt.crc_variants);
-        print_tally("NBT pages", report.counters.nbt.crc_variants);
-        print_tally("AMap pages", report.counters.amap.crc_variants);
-        print_tally("grid candidates", report.counters.grid.crc_variants);
-        print_failures(report.failure_total, report.failures);
-        printf("\nRESULT: %s\n", report.clean ? "clean" : "findings present");
-        return report.clean ? kExitOk : kExitCorrupt;
+        return run_probe(file, shown_path, probe_options);
     }
 
     if (action == kActionInventory) {
-        // The inventory is a layer above the census: it reads the file once through read_ltp, then
-        // opens only the nodes a Message object's bidSub names, resolving them through the BBT
-        // index the census already built.
-        const auto started = std::chrono::steady_clock::now();
-        ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, ltp_options);
-        if (!read.ok()) {
-            std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
-                         ost2pst::util::format_error(read.error()).c_str());
-            return ost2pst::cli::input_error_exit(read.error());
-        }
-        const LtpReadReport& census = read.value();
-        print_header(census.header);
-        print_root(census.header.root, file.size());
-        if (census.refusal) {
-            printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*census.refusal).c_str());
-            printf("\nRESULT: refused\n");
-            return kExitRefusal;
-        }
-        ost2pst::ndb::BlockReadCounters block_counters;
-        ost2pst::ndb::FailureLog block_failures(1);
-        ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
-                                             block_failures);
-        // The block source and the failure log belong to this seam, and the inventory reads through
-        // them. Handing over references is what lets the verdict below see a block the file itself
-        // could not supply instead of only the ones the inventory noticed while opening nodes.
-        const ost2pst::msg::InventoryUpstream upstream{&block_counters, &block_failures};
-        ost2pst::util::Result<ost2pst::msg::InventoryReport> built =
-            ost2pst::msg::build_inventory(census, blocks, inventory_options, upstream);
-        const double seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (!built.ok()) {
-            std::fprintf(stderr, "inventory failed on %s: %s\n", shown_path.c_str(),
-                         ost2pst::util::format_error(built.error()).c_str());
-            return ost2pst::cli::input_error_exit(built.error());
-        }
-        const ost2pst::msg::InventoryReport& report = built.value();
-        printf("PROFILE\n  detected          %s\n",
-               ost2pst::ndb::file_profile_name(census.profile));
-        printf("  evidence          %s\n", census.profile_evidence.c_str());
-        print_inventory(report);
-        print_ltp_findings(census.findings);
-        printf("RESOURCES\n");
-        printf("  peak RSS          %llu bytes (%.1f MiB)\n",
-               static_cast<unsigned long long>(peak_working_set_bytes()),
-               static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
-        printf("  wall time         %.2f s\n", seconds);
-        // "clean" here is the inventory's own verdict, not a pair of counters picked at the print
-        // site: every structure this run opened decoded, every list it counted was read to the end,
-        // every block the index named was there, and no cap stopped a scan. A mailbox whose
-        // messages have no body form, or whose attachments have no size, is incomplete rather than
-        // corrupt -- the COMPLETENESS section says how much -- so those counts never turn this line
-        // red. A decode failure, a walk that came back short, a block the file could not supply, a
-        // cap that stopped a scan, or a value a record named that this reader could not get always
-        // does.
-        const ost2pst::msg::InventoryStatus& status = report.status;
-        printf("\nRESULT: %s (%llu decode failures, %llu logged findings, %llu unreadable blocks,"
-               " %llu incomplete walks, %llu scans capped, %llu unreadable content, %llu messages,"
-               " %llu attached messages, %llu FAI entries, %llu attachments, %llu folders)\n",
-               status.clean ? "clean" : "findings present",
-               static_cast<unsigned long long>(status.decode_failures),
-               static_cast<unsigned long long>(status.logged_findings),
-               static_cast<unsigned long long>(status.blocks_unreadable),
-               static_cast<unsigned long long>(status.walks_incomplete),
-               static_cast<unsigned long long>(status.scans_capped),
-               static_cast<unsigned long long>(status.content_unreadable),
-               static_cast<unsigned long long>(report.messages.nodes),
-               static_cast<unsigned long long>(report.embedded.nodes),
-               static_cast<unsigned long long>(report.associated.nodes),
-               static_cast<unsigned long long>(report.attachments.nodes_opened),
-               static_cast<unsigned long long>(report.folders.size()));
-        return status.clean ? kExitOk : kExitCorrupt;
+        return run_inventory(file, shown_path, ltp_options, inventory_options);
     }
 
     if (action == kActionSubset) {
-        // A folder conversion needs the NID map and the BBT index the LTP read builds, but not the
-        // census of every data block or the folder walk: the extractor opens only the nodes this
-        // folder names.
-        LtpReadOptions options = ltp_options;
-        options.scan_blocks = false;
-        options.build_folders = false;
-        options.dump_requested = false;
-        const auto started = std::chrono::steady_clock::now();
-        ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, options);
-        if (!read.ok()) {
-            std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
-                         ost2pst::util::format_error(read.error()).c_str());
-            return ost2pst::cli::input_error_exit(read.error());
-        }
-        const LtpReadReport& census = read.value();
-        print_header(census.header);
-        print_root(census.header.root, file.size());
-        if (census.refusal) {
-            printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*census.refusal).c_str());
-            printf("\nRESULT: refused\n");
-            return kExitRefusal;
-        }
-        printf("PROFILE\n  detected          %s\n",
-               ost2pst::ndb::file_profile_name(census.profile));
-        printf("  evidence          %s\n", census.profile_evidence.c_str());
-        printf("NBT               %llu entries indexed\n",
-               static_cast<unsigned long long>(census.nodes.size()));
-        // The named identities the subset report resolves are the Name-to-ID Map's, so the map's
-        // own state belongs next to them.
-        print_ltp_npm(census);
-
-        ost2pst::ndb::BlockReadCounters block_counters;
-        ost2pst::ndb::FailureLog block_failures(20);
-        ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
-                                             block_failures);
-        const ost2pst::util::Result<ost2pst::msg::SubsetReport> built =
-            ost2pst::msg::build_subset(census, blocks, subset_nid, subset_options);
-        const double seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (!built.ok()) {
-            std::fprintf(stderr, "subset read failed on %s folder 0x%llX: %s\n", shown_path.c_str(),
-                         static_cast<unsigned long long>(subset_nid),
-                         ost2pst::util::format_error(built.error()).c_str());
-            return ost2pst::cli::input_error_exit(built.error());
-        }
-        const ost2pst::msg::SubsetReport& report = built.value();
-        print_subset(report, block_counters, subset_options);
-        printf("RESOURCES\n");
-        printf("  peak RSS          %llu bytes (%.1f MiB)\n",
-               static_cast<unsigned long long>(peak_working_set_bytes()),
-               static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
-        printf("  wall time         %.2f s\n", seconds);
-        // A subset is clean when everything the extractor tried to read did read and every Message
-        // object it read carries the Recipient Table [MS-PST] 2.4.5 marks Required: Y. A cap is not
-        // corruption, but it means the folder was not read whole, so the verdict names it either
-        // way.
-        const uint64_t extraction_failures =
-            report.messages_without_pc + report.recipient_table_failures +
-            report.attachment_table_failures + report.attachment_pc_failures +
-            report.subnode_walk_failures + report.subnode_walks_incomplete +
-            report.row_index_walks_incomplete + report.matrix_short_blocks +
-            report.attachments_with_unread_object +
-            (report.object_values > report.object_values_carried
-                 ? report.object_values - report.object_values_carried
-                 : 0);
-        const bool clean = report.folder.pc_read && report.messages_skipped == 0 &&
-                           report.unreadable_values == 0 && report.rows_without_cells == 0 &&
-                           report.messages_with_recipient_table ==
-                               report.messages_read + report.attachments_embedded &&
-                           extraction_failures == 0;
-        printf("\nRESULT: %s (%llu messages read, %llu skipped%s, %llu values carried, %llu with "
-               "no value,"
-               " %llu not readable, %llu rows without cells,\n"
-               "         %llu extraction failures: %llu tables, %llu subnode walks, %llu attached "
-               "Messages)\n",
-               clean ? "clean" : "findings present",
-               static_cast<unsigned long long>(report.messages_read),
-               static_cast<unsigned long long>(report.messages_skipped),
-               report.capped ? ", capped" : "", static_cast<unsigned long long>(report.values_read),
-               static_cast<unsigned long long>(report.values_absent),
-               static_cast<unsigned long long>(report.unreadable_values),
-               static_cast<unsigned long long>(report.rows_without_cells),
-               static_cast<unsigned long long>(extraction_failures),
-               static_cast<unsigned long long>(report.recipient_table_failures +
-                                               report.attachment_table_failures),
-               static_cast<unsigned long long>(report.subnode_walk_failures +
-                                               report.subnode_walks_incomplete +
-                                               report.row_index_walks_incomplete),
-               static_cast<unsigned long long>(
-                   report.attachments_with_unread_object +
-                   (report.object_values > report.object_values_carried
-                        ? report.object_values - report.object_values_carried
-                        : 0)));
-        return clean ? kExitOk : kExitCorrupt;
+        return run_subset(file, shown_path, ltp_options, subset_options, subset_nid);
     }
 
     if (action == kActionSubtree) {
-        // The dump needs the NID map and the BBT index the LTP read builds, but not the census of
-        // every data block or the folder walk: it opens only the nodes it describes.
-        LtpReadOptions options = ltp_options;
-        options.scan_blocks = false;
-        options.build_folders = false;
-        options.dump_requested = false;
-        const auto started = std::chrono::steady_clock::now();
-        ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, options);
-        if (!read.ok()) {
-            std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
-                         ost2pst::util::format_error(read.error()).c_str());
-            return ost2pst::cli::input_error_exit(read.error());
-        }
-        const LtpReadReport& census = read.value();
-        print_header(census.header);
-        print_root(census.header.root, file.size());
-        if (census.refusal) {
-            printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*census.refusal).c_str());
-            printf("\nRESULT: refused\n");
-            return kExitRefusal;
-        }
-        printf("PROFILE\n  detected          %s\n",
-               ost2pst::ndb::file_profile_name(census.profile));
-        printf("  evidence          %s\n", census.profile_evidence.c_str());
-        printf("NBT               %llu entries indexed\n",
-               static_cast<unsigned long long>(census.nodes.size()));
-
-        ost2pst::ndb::BlockReadCounters block_counters;
-        ost2pst::ndb::FailureLog block_failures(20);
-        ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
-                                             block_failures);
-        ost2pst::ltp::SubtreeDumpOptions dump_options;
-        const ost2pst::util::Result<ost2pst::ltp::SubtreeDump> dumped = ost2pst::ltp::dump_subtree(
-            census.nodes, blocks, census.profile, subtree_nid, dump_options);
-        const double seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (!dumped.ok()) {
-            std::fprintf(stderr, "subtree dump failed on %s nid 0x%llX: %s\n", shown_path.c_str(),
-                         static_cast<unsigned long long>(subtree_nid),
-                         ost2pst::util::format_error(dumped.error()).c_str());
-            return ost2pst::cli::input_error_exit(dumped.error());
-        }
-        const ost2pst::ltp::SubtreeDump& dump = dumped.value();
-        print_subtree(dump, block_counters);
-        printf("RESOURCES\n");
-        printf("  peak RSS          %llu bytes (%.1f MiB)\n",
-               static_cast<unsigned long long>(peak_working_set_bytes()),
-               static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
-        printf("  wall time         %.2f s\n", seconds);
-        // A dump is clean when every block it opened decoded and every list it walked ran to the
-        // end. A cap that cut a list short is not corruption, but it does mean the dump is not the
-        // whole answer.
-        const bool clean = dump.failure_total == 0 && dump.stats.blocks_bad == 0 &&
-                           !dump.stats.stopped_early && !dump.capped;
-        printf(
-            "\nRESULT: %s (%llu logged findings, %llu bad subnode blocks, %llu blocks not flagged"
-            " Internal, %llu blocks not indexed%s)\n",
-            clean ? "clean" : "findings present",
-            static_cast<unsigned long long>(dump.failure_total),
-            static_cast<unsigned long long>(dump.stats.blocks_bad),
-            static_cast<unsigned long long>(dump.stats.blocks_not_internal),
-            static_cast<unsigned long long>(block_counters.not_indexed),
-            dump.capped ? ", dump capped" : "");
-        return clean ? kExitOk : kExitCorrupt;
+        return run_subtree(file, shown_path, ltp_options, subtree_nid);
     }
 
     if (action == kActionLtp) {
-        const auto started = std::chrono::steady_clock::now();
-        ost2pst::util::Result<LtpReadReport> read = ost2pst::ltp::read_ltp(file, ltp_options);
-        const double seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (!read.ok()) {
-            std::fprintf(stderr, "ltp read failed on %s: %s\n", shown_path.c_str(),
-                         ost2pst::util::format_error(read.error()).c_str());
-            return ost2pst::cli::input_error_exit(read.error());
-        }
-        const LtpReadReport& report = read.value();
-        print_header(report.header);
-        print_root(report.header.root, file.size());
-        if (report.refusal) {
-            printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*report.refusal).c_str());
-            printf("\nRESULT: refused\n");
-            return kExitRefusal;
-        }
-        printf("PROFILE\n  detected          %s\n",
-               ost2pst::ndb::file_profile_name(report.profile));
-        printf("  evidence          %s\n", report.profile_evidence.c_str());
-        print_btree("BBT", report.bbt);
-        print_btree("NBT", report.nbt);
-        print_ltp_nids(report);
-        print_ltp_heap(report.heap);
-        print_ltp_data_trees(report.data_trees, report.subnodes);
-        print_ltp_pcs(report.pcs);
-        print_ltp_tcs(report.tcs);
-        printf("INTERNAL STRUCTURES\n");
-        printf("  GUID maps         %llu read, %llu records\n",
-               static_cast<unsigned long long>(report.guid_maps_read),
-               static_cast<unsigned long long>(report.guid_map_records));
-        printf("  Search Activity   %s, %llu NIDs\n", report.sal_read ? "read" : "not read",
-               static_cast<unsigned long long>(report.search_activity_nids.size()));
-        print_ltp_npm(report);
-        print_ltp_smq(report);
-        print_ltp_folders(report.folders, report.folder_stats);
-        print_ltp_dump(report);
-        print_ltp_errors(report.errors);
-        print_ltp_findings(report.findings);
-        printf("RESOURCES\n");
-        printf("  peak RSS          %llu bytes (%.1f MiB)\n",
-               static_cast<unsigned long long>(peak_working_set_bytes()),
-               static_cast<double>(peak_working_set_bytes()) / (1024.0 * 1024.0));
-        printf("  wall time         %.2f s\n", seconds);
-        print_failures(report.failure_total, report.failures);
-        uint64_t tallied_field_errors = 0;
-        for (const auto& item : report.errors) {
-            tallied_field_errors += item.second;
-        }
-        // "clean" says every structure the reader opened decoded; it never claims the file was read
-        // completely, so the counts that say what was not read ride on the same line. Every number
-        // names a section printed above it, so nothing counted anywhere can hide behind the word.
-        printf(
-            "\nRESULT: %s (%llu decode failures, %llu logged findings, %llu tallied field errors, "
-            "%llu structures not read)\n",
-            report.clean ? "clean" : "findings present",
-            static_cast<unsigned long long>(report.findings.decode_failures),
-            static_cast<unsigned long long>(report.failure_total),
-            static_cast<unsigned long long>(tallied_field_errors),
-            static_cast<unsigned long long>(report.findings.documented_non_heap +
-                                            report.findings.unsupported));
-        return report.clean ? kExitOk : kExitCorrupt;
+        return run_ltp(file, shown_path, ltp_options);
     }
 
-    // M1 exit criteria are a wall-clock budget and a peak-RSS budget, so both are measured around
-    // the read itself rather than inferred afterwards.
-    const auto started = std::chrono::steady_clock::now();
-    ost2pst::util::Result<NdbReadReport> read = ost2pst::ndb::read_ndb(file, ndb_options);
-    const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    if (!read.ok()) {
-        std::fprintf(stderr, "ndb read failed on %s: %s\n", shown_path.c_str(),
-                     ost2pst::util::format_error(read.error()).c_str());
-        return ost2pst::cli::input_error_exit(read.error());
-    }
-    const NdbReadReport& report = read.value();
-    print_header(report.header);
-    print_root(report.header.root, file.size());
-    print_header_crcs(report.header_crcs);
-    if (report.refusal) {
-        printf("REFUSAL\n  %s\n", ost2pst::util::format_error(*report.refusal).c_str());
-        printf("\nRESULT: refused\n");
-        return kExitRefusal;
-    }
-    printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(report.profile));
-    printf("  evidence          %s\n", report.profile_evidence.c_str());
-    print_btree("BBT", report.bbt);
-    print_ndb_index(report);
-    print_btree("NBT", report.nbt);
-    print_ndb_nbt(report);
-    print_ndb_blocks(report.blocks);
-    print_ndb_coverage(report, peak_working_set_bytes(), seconds);
-    print_failures(report.failure_total, report.failures);
-    printf("\nRESULT: %s\n", report.clean ? "clean" : "findings present");
-    return report.clean ? kExitOk : kExitCorrupt;
+    return run_ndb(file, shown_path, ndb_options);
 }

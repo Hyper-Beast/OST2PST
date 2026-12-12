@@ -495,7 +495,7 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
         auto size = source.block_size(index);
         if (!size.ok())
             return size.error();
-        if (size.value() > ndb::kPstBlockMaxCb)
+        if (!size.value() || size.value() > ndb::kPstBlockMaxCb)
             return make_error(ErrorKind::kBadField, "writer.store.block_size", index, size.value());
         state.external(index, size.value());
         if (!state.blocks.status().ok())

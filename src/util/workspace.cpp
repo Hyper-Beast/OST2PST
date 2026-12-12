@@ -134,7 +134,7 @@ Status SpillBuffer::resize(uint64_t bytes) {
                 return result;
         } else {
             charged_ += kPage;
-            pages_.emplace_back(kPage, 0);
+            pages_.emplace_back(kPage, uint8_t{});
         }
     }
     if (file_) {

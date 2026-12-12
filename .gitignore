@@ -13,6 +13,7 @@ samples/
 private/
 third_party/
 build*/
+/dist/
 cmake-build*/
 .vs/
 .idea/

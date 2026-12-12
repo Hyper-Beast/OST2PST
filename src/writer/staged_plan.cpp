@@ -81,7 +81,7 @@ class Encoder {
         if (!space(static_cast<size_t>(size) + 4))
             return;
         number(size, 4);
-        std::array<uint8_t, 8192> buffer{};
+        std::vector<uint8_t> buffer(8192);
         // The metadata itself has a fixed engineering bound; the backing read still
         // uses bounded windows and never collects a second value-sized vector.
         for (uint64_t offset = 0; offset < size; offset += 8192) {
@@ -530,17 +530,21 @@ Status stage_plan(StagingJournal& journal, const util::Sha256Digest& key, Staged
     auto status = journal.begin(key, outcome);
     if (!status.ok())
         return status;
+    const auto read_failure = [&](Status error) {
+        auto rolled_back = journal.rollback();
+        return rolled_back.ok() ? error : rolled_back;
+    };
     status = journal.append(ByteView(header.bytes.data(), header.bytes.size(), 0));
     if (!status.ok())
         return status;
     if (encoded.spool) {
-        std::array<uint8_t, 8192> window{};
+        std::vector<uint8_t> window(8192);
         for (uint64_t offset = 0; offset < encoded.size(); offset += window.size()) {
             const auto count =
                 static_cast<size_t>(std::min<uint64_t>(window.size(), encoded.size() - offset));
             status = encoded.spool->read_at(offset, window.data(), count);
             if (!status.ok())
-                return status;
+                return read_failure(status);
             status = journal.append(ByteView(window.data(), count));
             if (!status.ok())
                 return status;
@@ -549,12 +553,12 @@ Status stage_plan(StagingJournal& journal, const util::Sha256Digest& key, Staged
         status = journal.append(ByteView(encoded.bytes.data(), encoded.bytes.size(), 0));
     if (!status.ok())
         return status;
-    std::array<uint8_t, ndb::kPstBlockMaxCb> buffer{};
+    std::vector<uint8_t> buffer(ndb::kPstBlockMaxCb);
     for (const auto& block : plan.blocks) {
         if (block.source) {
             status = block.source->read_at(block.source_offset, buffer.data(), block.source_size);
             if (!status.ok())
-                return status;
+                return read_failure(status);
             status = journal.append(ByteView(buffer.data(), block.source_size, 0));
         } else {
             status = journal.append(ByteView(block.bytes.data(), block.bytes.size(), 0));
@@ -704,7 +708,7 @@ Result<StoreImage> assemble_staged(const StagingJournal& journal, util::RandomAc
                        "sharing index exceeds its fixed memory budget")
             .error();
     JournalBlocks blocks(journal, options.workspace);
-    std::optional<SharingIndex> sharing;
+    std::unique_ptr<SharingIndex> sharing;
     auto sharing_memory = options.workspace
                               ? std::make_unique<util::MemoryReservation>(options.workspace->memory)
                               : nullptr;
@@ -719,7 +723,7 @@ Result<StoreImage> assemble_staged(const StagingJournal& journal, util::RandomAc
             sharing_entries /= 2;
     }
     if (sharing_entries)
-        sharing.emplace(journal, blocks, sharing_entries);
+        sharing = std::make_unique<SharingIndex>(journal, blocks, sharing_entries);
     std::vector<StoreNode> nodes;
     auto graph_memory = options.workspace
                             ? std::make_unique<util::MemoryReservation>(options.workspace->memory)

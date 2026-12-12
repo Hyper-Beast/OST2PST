@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <ranges>
 #include <vector>
 
 #include "ost2pst/ndb/layout.h"
@@ -28,7 +29,12 @@ bool amap_bit_set(const uint8_t *bits, uint64_t index, AMapBitOrder order);
 
 // [MS-PST] 2.2.2.7.2: one AMap every amap_interval bytes from the profile's first AMap; ROOT.ibAMapLast
 // ([MS-PST] 2.2.2.5) is the offset of the last region, so it terminates the chain.
-std::vector<uint64_t> amap_region_offsets(FileProfile profile, uint64_t ib_amap_last);
+inline auto amap_region_offsets(FileProfile profile, uint64_t last) {
+    const auto first = amap_first_offset(profile), step = amap_interval(profile);
+    const uint64_t count = last < first ? 0 : (last - first) / step + 1;
+    return std::views::iota(uint64_t{0}, count) |
+           std::views::transform([=](uint64_t i) { return first + i * step; });
+}
 
 // [MS-PST] 2.2.2.7.2: a region maps the data section that starts at its own offset, so bit N belongs
 // to allocation unit (region ib / granularity) + N.

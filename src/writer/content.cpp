@@ -911,7 +911,8 @@ struct TableBuild {
 Result<TableBuild> build_content_table(uint32_t nid, const std::vector<uint32_t>& tags,
                                        const std::vector<TcRow>& rows, Builder& builder,
                                        const std::string& context,
-                                       const TcRowSource* source = nullptr) {
+                                       const TcRowSource* source = nullptr,
+                                       int64_t first_slot = -1) {
     LocalNids local_nids; // the table node's own subnode supply ([MS-PST] 2.6.1.2.2)
     Result<TcNode> table =
         source != nullptr ? build_table_from(columns(tags), *source, local_nids, builder.workspace)
@@ -923,8 +924,9 @@ Result<TableBuild> build_content_table(uint32_t nid, const std::vector<uint32_t>
     // ([MS-PST] 2.3.4.1 / 2.3.4.4, read through ltp::read_tc).
     const uint32_t matrix_nid =
         ltp::hid_type(table.value().hnid_rows) == ltp::kHidTypeHid ? 0 : table.value().hnid_rows;
-    Result<std::pair<std::vector<uint64_t>, std::vector<StoreSubnode>>> placed = place_node_data(
-        table.value().heap, table.value().subnodes, matrix_nid, table.value().row_size, builder);
+    Result<std::pair<std::vector<uint64_t>, std::vector<StoreSubnode>>> placed =
+        place_node_data(table.value().heap, table.value().subnodes, matrix_nid,
+                        table.value().row_size, builder, first_slot);
     if (!placed.ok()) {
         return placed.error();
     }
@@ -1096,19 +1098,19 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
             if (attachment.payload_source) {
                 if (!attachment.payload.empty())
                     return make_error(ErrorKind::kBadField, "writer.attachment.source", index);
-                auto slots = builder.append_source(attachment.payload_source);
-                if (!slots.ok())
-                    return slots.error();
-                attached_subnode.data_blocks = slots.take();
+                if (payload_size) {
+                    auto slots = builder.append_source(attachment.payload_source);
+                    if (!slots.ok())
+                        return slots.error();
+                    attached_subnode.data_blocks = slots.take();
+                }
             } else {
                 auto chunks = chunk_bytes(attachment.payload, 0);
                 if (!chunks.ok())
                     return chunks.error();
-                for (auto& chunk : chunks.value())
+                for (auto& chunk : chunks.take())
                     attached_subnode.data_blocks.push_back(builder.append_block(std::move(chunk)));
             }
-            if (attached_subnode.data_blocks.empty())
-                attached_subnode.data_blocks.push_back(builder.append_block({}));
             properties.push_back(
                 object_property(kTagAttachData, nid.value(), static_cast<uint32_t>(payload_size)));
             ++builder.report.values_written;
@@ -1131,12 +1133,14 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                 return embedded.error();
             }
             const uint64_t carried_bytes = subtree_bytes(embedded.value().subnode, builder);
+            if (carried_bytes > UINT32_MAX)
+                return make_error(ErrorKind::kUnsupported, "PtypObject.ulSize", index, carried_bytes);
             properties.push_back(object_property(kTagAttachData, embedded.value().nid,
                                                  static_cast<uint32_t>(carried_bytes)));
             ++builder.report.values_written;
             ++builder.report.embedded_messages;
             builder.report.embedded_bytes += carried_bytes;
-            attached_subnode = std::move(embedded.value().subnode);
+            attached_subnode = embedded.take().subnode;
             carried_message = true;
             if (attachment.embedded_ul_size != 0 && attachment.embedded_ul_size != carried_bytes) {
                 builder.note(
@@ -1465,15 +1469,17 @@ build_folder(const ContentFolder& folder, uint32_t nid, uint32_t hierarchy_nid,
     StoreNode contents_node;
     contents_node.nid = contents_nid;
     contents_node.nid_parent = nid;
-    contents_node.data_blocks = std::move(contents.value().data_blocks);
-    contents_node.subnodes = std::move(contents.value().subnodes);
+    auto contents_value = contents.take();
+    contents_node.data_blocks = std::move(contents_value.data_blocks);
+    contents_node.subnodes = std::move(contents_value.subnodes);
     builder.nodes.push_back(std::move(contents_node));
 
     StoreNode hierarchy_node;
     hierarchy_node.nid = hierarchy_nid;
     hierarchy_node.nid_parent = nid;
-    hierarchy_node.data_blocks = std::move(hierarchy_table.value().data_blocks);
-    hierarchy_node.subnodes = std::move(hierarchy_table.value().subnodes);
+    auto hierarchy_value = hierarchy_table.take();
+    hierarchy_node.data_blocks = std::move(hierarchy_value.data_blocks);
+    hierarchy_node.subnodes = std::move(hierarchy_value.subnodes);
     builder.nodes.push_back(std::move(hierarchy_node));
 
     // The FAI table of a new folder is the shared template block: columns, no rows, exactly as the
@@ -1488,8 +1494,9 @@ build_folder(const ContentFolder& folder, uint32_t nid, uint32_t hierarchy_nid,
                                        context + " associated contents table", fai_source);
         if (!fai.ok())
             return fai.error();
-        fai_node.data_blocks = std::move(fai.value().data_blocks);
-        fai_node.subnodes = std::move(fai.value().subnodes);
+        auto fai_value = fai.take();
+        fai_node.data_blocks = std::move(fai_value.data_blocks);
+        fai_node.subnodes = std::move(fai_value.subnodes);
     }
     builder.nodes.push_back(std::move(fai_node));
 
@@ -1714,7 +1721,7 @@ mailbox_children(uint32_t nid,
 Result<NameIdNode>
 build_minimum_mailbox(Builder& builder, const std::vector<NamedProperty>& named,
                       const std::map<uint32_t, std::vector<HierarchyChild>>& extra_children,
-                      std::map<uint32_t, uint64_t>* hierarchy_slot) {
+                      std::map<uint32_t, TableBuild>* hierarchy_tables) {
     // The message store ([MS-PST] 2.4.3.1): the Provider UID, a display name, and the three
     // EntryIDs. [MS-PST] 3.10's own sample message store PC carries this same Provider UID and puts
     // NIDs 0x8022, 0x8062 and 0x8042 in 0x35E0, 0x35E3 and 0x35E7, so the writer copies that
@@ -1809,31 +1816,23 @@ build_minimum_mailbox(Builder& builder, const std::vector<NamedProperty>& named,
             return children.error();
         }
         if (children.value().empty()) {
-            hierarchy_slot->insert(
-                std::make_pair(spec.nid, static_cast<uint64_t>(kSlotHierarchyTemplate)));
+            (*hierarchy_tables)[spec.nid].data_blocks = {kSlotHierarchyTemplate};
             continue;
         }
         Result<std::vector<TcRow>> rows = hierarchy_rows(children.value());
         if (!rows.ok()) {
             return rows.error();
         }
-        Result<std::vector<uint8_t>> image =
-            tc_image(columns(hierarchy_template_tags()), rows.value());
-        if (!image.ok()) {
-            return image.error();
-        }
-        if (spec.nid == 0x0122) {
-            builder.set_slot(kSlotRootHierarchy, image.take());
-            hierarchy_slot->insert(
-                std::make_pair(spec.nid, static_cast<uint64_t>(kSlotRootHierarchy)));
-        } else if (spec.nid == 0x8022) {
-            builder.set_slot(kSlotIpmsubtreeHierarchy, image.take());
-            hierarchy_slot->insert(
-                std::make_pair(spec.nid, static_cast<uint64_t>(kSlotIpmsubtreeHierarchy)));
-        } else {
-            const uint64_t block = builder.append_block(image.take());
-            hierarchy_slot->insert(std::make_pair(spec.nid, block));
-        }
+        int64_t slot = -1;
+        if (spec.nid == 0x0122)
+            slot = kSlotRootHierarchy;
+        if (spec.nid == 0x8022)
+            slot = kSlotIpmsubtreeHierarchy;
+        auto table = build_content_table(spec.nid, hierarchy_template_tags(), rows.value(), builder,
+                                         "system hierarchy table", nullptr, slot);
+        if (!table.ok())
+            return table.error();
+        hierarchy_tables->emplace(spec.nid, table.take());
     }
 
     // The six template objects ([MS-PST] 2.7.3.3): a TC with the columns and no rows.
@@ -1911,9 +1910,9 @@ namespace {
 Result<ContentPlan> finish_plan(Builder& builder, const std::vector<NamedProperty>& named,
                                 const std::map<uint32_t, std::vector<HierarchyChild>>& children_of,
                                 uint32_t associated_index = 32768) {
-    std::map<uint32_t, uint64_t> hierarchy_slot;
+    std::map<uint32_t, TableBuild> hierarchy_tables;
     Result<NameIdNode> name_id_node =
-        build_minimum_mailbox(builder, named, children_of, &hierarchy_slot);
+        build_minimum_mailbox(builder, named, children_of, &hierarchy_tables);
     if (!name_id_node.ok()) {
         return name_id_node.error();
     }
@@ -1931,7 +1930,7 @@ Result<ContentPlan> finish_plan(Builder& builder, const std::vector<NamedPropert
         {0x0021, {kSlotMessageStore}, 0},
         {0x0061, name_id_node.value().data_blocks, 0},
         {0x0122, {kSlotRootFolder}, 0x0122},
-        {0x012D, {hierarchy_slot.at(0x0122)}, 0x0122},
+        {0x012D, {}, 0x0122},
         {0x012E, {kSlotContentsTemplate}, 0x0122},
         {0x012F, {kSlotFaiTemplate}, 0x0122},
         {0x01E1, {}, 0}, // Search Management Queue: an empty queue node (2.7.3.5)
@@ -1952,20 +1951,20 @@ Result<ContentPlan> finish_plan(Builder& builder, const std::vector<NamedPropert
         {0x2223, {kSlotSpamSearch}, 0x0122},
         {0x2226, {}, 0}, // MS-PST 2.4.8.6.3: empty search update queue
         {0x2227, {kSlotSearchCriteria}, 0},
-        {0x222D, {hierarchy_slot.at(0x2223)}, 0x2223},
+        {0x222D, {}, 0x2223},
         {0x222E, {kSlotContentsTemplate}, 0x2223},
         {0x222F, {kSlotFaiTemplate}, 0x2223},
         {0x2230, {kSlotSearchContentsTemplate}, 0x2223},
         {0x8022, {kSlotIpmsubtree}, 0x0122},
-        {0x802D, {hierarchy_slot.at(0x8022)}, 0x8022},
+        {0x802D, {}, 0x8022},
         {0x802E, {kSlotContentsTemplate}, 0x8022},
         {0x802F, {kSlotFaiTemplate}, 0x8022},
         {0x8042, {kSlotSearchRoot}, 0x0122},
-        {0x804D, {hierarchy_slot.at(0x8042)}, 0x8042},
+        {0x804D, {}, 0x8042},
         {0x804E, {kSlotContentsTemplate}, 0x8042},
         {0x804F, {kSlotFaiTemplate}, 0x8042},
         {0x8062, {kSlotDeletedItems}, 0x8022},
-        {0x806D, {hierarchy_slot.at(0x8062)}, 0x8062},
+        {0x806D, {}, 0x8062},
         {0x806E, {kSlotContentsTemplate}, 0x8062},
         {0x806F, {kSlotFaiTemplate}, 0x8062},
     };
@@ -1974,8 +1973,13 @@ Result<ContentPlan> finish_plan(Builder& builder, const std::vector<NamedPropert
         node.nid = spec.nid;
         node.nid_parent = spec.nid_parent;
         node.data_blocks = spec.data_blocks;
+        if (spec.nid_parent && ltp::nid_type(spec.nid) == ltp::kNidTypeHierarchyTable) {
+            auto& table = hierarchy_tables.at(spec.nid_parent);
+            node.data_blocks = std::move(table.data_blocks);
+            node.subnodes = std::move(table.subnodes);
+        }
         if (spec.nid == 0x0061) {
-            node.subnodes = std::move(name_id_node.value().subnodes);
+            node.subnodes = name_id_node.take().subnodes;
         }
         builder.nodes.push_back(std::move(node));
     }
@@ -2004,6 +2008,8 @@ Result<ContentPlan> finish_plan(Builder& builder, const std::vector<NamedPropert
     plan.rgnid[ltp::kNidTypeContentsTable] = builder.folder_index;
     plan.rgnid[ltp::kNidTypeAssocContentsTable] = builder.folder_index;
 
+    if (builder.scratch && !builder.scratch->status().ok())
+        return builder.scratch->status().error();
     ContentPlan result;
     result.plan = std::move(plan);
     result.report = std::move(builder.report);
@@ -2226,7 +2232,7 @@ Result<ItemPlan> build_item_plan(const ContentMessage& message, uint32_t nid, ui
             result.unread = (bytes[0] & 0x01u) == 0;
         }
     }
-    builder.nodes.push_back(std::move(built.value().node));
+    builder.nodes.push_back(built.take().node);
     if (builder.scratch && !builder.scratch->status().ok())
         return builder.scratch->status().error();
     result.content = take_content_plan(builder);

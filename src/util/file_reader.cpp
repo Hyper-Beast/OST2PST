@@ -111,6 +111,24 @@ Result<FileReader> FileReader::open_stable(const std::wstring& path) {
 #endif
 }
 
+Result<std::shared_ptr<const uint8_t>> FileReader::map_readonly() const {
+#ifdef _WIN32
+    if (is_open() && size_) {
+        auto native = _get_osfhandle(_fileno(static_cast<std::FILE*>(handle_)));
+        HANDLE mapping = CreateFileMappingW(reinterpret_cast<HANDLE>(native), nullptr,
+                                            PAGE_READONLY, 0, 0, nullptr);
+        if (mapping) {
+            auto view = static_cast<const uint8_t*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+            CloseHandle(mapping);
+            if (view)
+                return std::shared_ptr<const uint8_t>(view,
+                                                      [](const uint8_t* p) { UnmapViewOfFile(p); });
+        }
+    }
+#endif
+    return make_error(ErrorKind::kIo, "FileReader.map", 0);
+}
+
 Result<FileIdentity> FileReader::identity() const {
     if (!is_open())
         return make_error(ErrorKind::kIo, "FileReader.identity", 0, 0, "file is not open");

@@ -311,10 +311,10 @@ std::vector<uint8_t> folder_pc_bytes(const std::u16string &name) {
     }
     put16(value, 0);
     if (name.empty()) {
-        records.emplace_back(0x36DA, 0x000B, 1);
+        records.emplace_back(uint16_t{0x36DA}, uint16_t{0x000B}, 1u);
     } else {
-        records.emplace_back(0x3001, 0x001F, 0x60);
-        records.emplace_back(0x36DA, 0x000B, 1);
+        records.emplace_back(uint16_t{0x3001}, uint16_t{0x001F}, 0x60u);
+        records.emplace_back(uint16_t{0x36DA}, uint16_t{0x000B}, 1u);
     }
     std::vector<uint8_t> record_bytes;
     for (const auto &record : records) {

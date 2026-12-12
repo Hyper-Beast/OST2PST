@@ -618,11 +618,12 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     if (!digest.ok())
         return digest.error();
     input_phase = false;
-    wchar_t module[32768];
-    const auto length = GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module)));
-    if (length == 0 || length == std::size(module))
+    std::vector<wchar_t> module(32768);
+    const auto length =
+        GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+    if (length == 0 || length == module.size())
         return invalid("full.converter_path", length, "cannot identify converter binary").error();
-    auto binary = util::FileReader::open(std::wstring(module, length));
+    auto binary = util::FileReader::open(std::wstring(module.data(), length));
     if (!binary.ok())
         return binary.error();
     auto binary_digest = util::sha256_file(binary.value());
@@ -659,9 +660,15 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     std::random_device random;
     for (auto& byte : id)
         byte = static_cast<uint8_t>(random());
+    // Only the standalone product owns the audited predecessor executables.
+#ifdef OST2PST_STANDALONE_RECOVERY
+    const auto& compatible = kCompatibleConverters;
+#else
+    constexpr std::array<util::Sha256Digest, 0> compatible{};
+#endif
     auto opened_workspace =
         resume ? writer::StagingWorkspace::resume_ready(output, identity, id, hooks.initialization,
-                                                        kCompatibleConverters)
+                                                        compatible)
                : writer::StagingWorkspace::create_ready(output, identity, id, hooks.initialization);
     if (!opened_workspace.ok())
         return opened_workspace.error();

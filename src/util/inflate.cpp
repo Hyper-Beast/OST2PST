@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <string>
 
 namespace ost2pst::util {
@@ -52,6 +53,13 @@ public:
     }
 
     bool read_bits(uint8_t count, uint32_t &out) {
+        if (!count) {out=0;return true;}
+        const size_t at=static_cast<size_t>(bits_>>3);
+        if(count<=16 && at<stream_.size() && stream_.size()-at>=3) {
+            const auto* p=stream_.data()+at;
+            uint32_t word=p[0] | (uint32_t(p[1])<<8) | (uint32_t(p[2])<<16);
+            out=(word>>(bits_&7))&((1u<<count)-1);bits_+=count;return true;
+        }
         uint32_t value = 0;
         for (uint8_t index = 0; index < count; ++index) {
             uint8_t bit = 0;
@@ -63,6 +71,16 @@ public:
         out = value;
         return true;
     }
+
+    // Eight low-order bits, without consuming a partial byte at the end.
+    bool peek_byte(uint8_t& out) const {
+        size_t at=static_cast<size_t>(bits_>>3);
+        if (at>=stream_.size() || stream_.size()-at<2) return false;
+        auto p=stream_.data()+at;
+        out=static_cast<uint8_t>((p[0] | (uint32_t(p[1])<<8))>>(bits_&7));
+        return true;
+    }
+    void skip_code(uint16_t length) {bits_+=length;}
 
     void align_to_byte() {
         if (bits_ & 7u) {
@@ -99,6 +117,7 @@ DataError stream_error(BitReader &bits, ErrorKind kind, const char *field, uint6
 struct Huffman {
     std::array<uint16_t, kMaxCodeBits + 1> count{};
     std::vector<uint16_t> symbols;
+    std::array<uint16_t,256> short_codes{}; // (symbol << 4) | bit length; zero falls back.
 };
 
 Result<Huffman> build_huffman(const uint8_t *lengths, size_t count, bool allow_incomplete,
@@ -143,12 +162,32 @@ Result<Huffman> build_huffman(const uint8_t *lengths, size_t count, bool allow_i
             table.symbols[next[lengths[symbol]]++] = symbol;
         }
     }
+    // Canonical codes are transmitted most-significant bit first inside a
+    // least-significant-bit-first byte. Fill every suffix for each short prefix.
+    unsigned first=0,index=0;
+    for (unsigned len=1;len<=8;++len) {
+        first=(first+table.count[len-1])<<1;
+        for (unsigned n=0;n<table.count[len];++n) {
+            unsigned code=first+n,rev=0;
+            for (unsigned i=0;i<len;++i) {rev=(rev<<1)|(code&1);code>>=1;}
+            auto entry=static_cast<uint16_t>((table.symbols[index++]<<4)|len);
+            for (unsigned slot=rev;slot<256;slot+=1u<<len) table.short_codes[slot]=entry;
+        }
+    }
     return table;
 }
 
 // Walks the canonical code one bit at a time: at every length the codes already assigned are the
 // window [first, first + count[length]) ([RFC 1951] 3.2.2).
-Result<uint16_t> decode_symbol(const Huffman &table, BitReader &bits, const char *field) {
+bool short_symbol(const Huffman& table,BitReader& bits,uint16_t& value) {
+    uint8_t peek;
+    if (bits.peek_byte(peek)) {
+        auto entry=table.short_codes[peek];
+        if (entry) {bits.skip_code(entry&15);value=static_cast<uint16_t>(entry>>4);return true;}
+    }
+    return false;
+}
+Result<uint16_t> long_symbol(const Huffman &table, BitReader &bits, const char *field) {
     uint32_t code = 0;
     uint32_t first = 0;
     uint32_t index = 0;
@@ -170,6 +209,11 @@ Result<uint16_t> decode_symbol(const Huffman &table, BitReader &bits, const char
         code <<= 1;
     }
     return stream_error(bits, ErrorKind::kBadField, field, code, "an invalid Huffman code");
+}
+Result<uint16_t> decode_symbol(const Huffman& table,BitReader& bits,const char* field) {
+    uint16_t value;
+    if(short_symbol(table,bits,value)) return value;
+    return long_symbol(table,bits,field);
 }
 
 // [RFC 1951] 3.2.6 fixed tables: 0..143 in 8 bits, 144..255 in 9, 256..279 in 7, 280..287 in 8, and
@@ -318,16 +362,16 @@ DataError over_cap(BitReader &bits, size_t max_output) {
 }
 
 // One encoded block: literals, then length/distance pairs until the end-of-block symbol ([RFC 1951]
-// 3.2.5). The copy is byte by byte so an overlap, where the distance is shorter than the length,
-// repeats the bytes it just wrote the way DEFLATE says it should.
+// 3.2.5). Overlapping matches repeat the already written prefix as required by DEFLATE.
 Status inflate_encoded(const Huffman &literals, const Huffman &distance, BitReader &bits,
                        std::vector<uint8_t> &out, size_t max_output, const char *field) {
     for (;;) {
-        Result<uint16_t> symbol = decode_symbol(literals, bits, field);
-        if (!symbol.ok()) {
-            return symbol.error();
+        uint16_t value;
+        if(!short_symbol(literals,bits,value)) {
+            auto symbol=long_symbol(literals,bits,field);
+            if(!symbol.ok()) return symbol.error();
+            value=symbol.value();
         }
-        const uint16_t value = symbol.value();
         if (value < kEndOfBlock) {
             if (out.size() + 1 > max_output) {
                 return over_cap(bits, max_output);
@@ -351,20 +395,22 @@ Status inflate_encoded(const Huffman &literals, const Huffman &distance, BitRead
         }
         const uint32_t length = kLengthBase[length_code] + extra;
 
-        Result<uint16_t> distance_symbol = decode_symbol(distance, bits, "deflate.DISTANCE");
-        if (!distance_symbol.ok()) {
-            return distance_symbol.error();
+        uint16_t distance_code;
+        if(!short_symbol(distance,bits,distance_code)) {
+            auto symbol=long_symbol(distance,bits,"deflate.DISTANCE");
+            if(!symbol.ok()) return symbol.error();
+            distance_code=symbol.value();
         }
-        if (distance_symbol.value() >= 30) {
-            return stream_error(bits, ErrorKind::kBadField, "deflate.DISTANCE", distance_symbol.value(),
+        if (distance_code >= 30) {
+            return stream_error(bits, ErrorKind::kBadField, "deflate.DISTANCE", distance_code,
                                 "distance codes 30 and 31 are unused");
         }
         uint32_t distance_extra = 0;
-        if (!bits.read_bits(kDistanceExtra[distance_symbol.value()], distance_extra)) {
+        if (!bits.read_bits(kDistanceExtra[distance_code], distance_extra)) {
             return stream_error(bits, ErrorKind::kTruncated, "deflate.DISTANCE", 0,
                                 "the stream ends inside a distance code");
         }
-        const uint32_t back = kDistanceBase[distance_symbol.value()] + distance_extra;
+        const uint32_t back = kDistanceBase[distance_code] + distance_extra;
         if (back > out.size()) {
             return stream_error(bits, ErrorKind::kBadField, "deflate.DISTANCE", back,
                                 "the match points before the start of the output");
@@ -372,9 +418,18 @@ Status inflate_encoded(const Huffman &literals, const Huffman &distance, BitRead
         if (out.size() + length > max_output) {
             return over_cap(bits, max_output);
         }
-        const size_t start = out.size() - back;
-        for (uint32_t index = 0; index < length; ++index) {
-            out.push_back(out[start + index]);
+        const size_t at=out.size();
+        out.resize(at+length);
+        auto* dest=out.data()+at;
+        if(back==1) std::memset(dest,dest[-1],length);
+        else {
+            // For overlapping LZ matches, repeat only bytes already produced.
+            size_t copied=std::min(back,length);
+            std::memcpy(dest,dest-back,copied);
+            while(copied<length) {
+                auto n=std::min<size_t>(copied,length-copied);
+                std::memcpy(dest+copied,dest,n);copied+=n;
+            }
         }
     }
 }
@@ -442,9 +497,11 @@ Status inflate_body(BitReader &bits, std::vector<uint8_t> &out, size_t max_outpu
 uint32_t adler32(ByteView data) {
     uint32_t low = 1;
     uint32_t high = 0;
-    for (size_t index = 0; index < data.size(); ++index) {
-        low = (low + data.data()[index]) % 65521u;
-        high = (high + low) % 65521u;
+    // Even all-0xff input fits both 32-bit sums for 5552 bytes between reductions.
+    for (size_t index=0;index<data.size();) {
+        const size_t end=index+std::min<size_t>(5552,data.size()-index);
+        while(index<end) {low+=data.data()[index++];high+=low;}
+        low%=65521u;high%=65521u;
     }
     return (high << 16) | low;
 }

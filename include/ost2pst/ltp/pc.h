@@ -38,6 +38,7 @@ using PcCallback = std::function<bool(const PcRecord &record)>;
 // Records come out in property-id order because a PC is a BTH. The profile decides the HID widths the
 // walk needs ([MS-PST] 2.3.1.1).
 util::Status read_pc(const HnHeader &hn_header, ndb::FileProfile profile, HeapSource &source,
-                     const PcCallback &callback, BthStats &stats, ndb::FailureLog &failures);
+                     const PcCallback &callback, BthStats &stats, ndb::FailureLog &failures,
+                     const std::function<bool(uint16_t)>& selected_key={});
 
 } // namespace ost2pst::ltp

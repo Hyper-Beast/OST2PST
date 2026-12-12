@@ -36,7 +36,7 @@ struct TreeWalk {
     std::unordered_set<uint64_t> active_bids;
     DataError last_error;
     bool has_error = false;
-    const DataVisitor* visitor = nullptr;
+    const DataLeafVisitor* visitor = nullptr;
     uint64_t external_count = 0;
     util::ByteBudget* workspace = nullptr;
 
@@ -105,7 +105,7 @@ struct TreeWalk {
             }
             data_bytes = block.bytes().size();
             if (visitor) {
-                auto accepted = (*visitor)(block.bytes());
+                auto accepted = (*visitor)(bid, block.bytes());
                 if (!accepted.ok())
                     return fail(accepted.error());
                 return true;
@@ -241,6 +241,17 @@ Result<uint64_t> stream_data_tree(BlockSource& blocks, uint64_t root_bid, ndb::F
     if (!visitor)
         return make_error(ErrorKind::kBadField, "data_tree.visitor", 0, root_bid,
                           "streaming requires a payload consumer");
+    return stream_data_tree_leaves(blocks, root_bid, profile, counters, failures,
+                                   [&](uint64_t, ByteView bytes) { return visitor(bytes); });
+}
+
+Result<uint64_t> stream_data_tree_leaves(BlockSource& blocks, uint64_t root_bid,
+                                         ndb::FileProfile profile, DataTreeCounters& counters,
+                                         ndb::FailureLog& failures,
+                                         const DataLeafVisitor& visitor) {
+    if (!visitor)
+        return make_error(ErrorKind::kBadField, "data_tree.visitor", 0, root_bid,
+                          "streaming requires a leaf consumer");
     TreeWalk walk{blocks, profile, counters, failures};
     walk.visitor = &visitor;
     walk.active_bids.insert(ndb::bid_lookup_key(root_bid));

@@ -46,7 +46,7 @@ struct Header {
 util::Result<Header> decode_header(util::ByteView view);
 
 // Refusals this project honours in M0: anything whose bytes we cannot interpret without Outlook.
-util::Status validate_header_refusals(const Header &header);
+util::Status validate_header_refusals(const Header &header, bool allow_permuted_pst = false);
 
 std::string magic_client_text(const Header &header);
 

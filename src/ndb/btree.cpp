@@ -197,6 +197,8 @@ void BTreeWalker::check_signature_and_crc(uint64_t ib, const PageTrailer& traile
 
 Status BTreeWalker::visit(const util::FileReader& file, uint64_t ib, int64_t expected_level) {
     ++stats_.pages_visited;
+    if (cancel_ && (stats_.pages_visited % 64 == 1) && cancel_())
+        return make_error(ErrorKind::kUnsupported, "browse.canceled", ib);
     if (bounded_counts_ && stats_.pages_visited > util::diagnostic_limits::pages_per_tree)
         return make_error(ErrorKind::kUnsupported, "BTree.page_limit", ib, stats_.pages_visited);
 

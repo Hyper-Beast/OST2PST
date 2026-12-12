@@ -379,17 +379,11 @@ void check_streamed_payload_failure() {
     TEST_ERROR(stage_plan(journal, key(2), StagedOutcome::kConverted, streamed, {}), ErrorKind::kIo,
                "test.read", "post-metadata source read is fatal");
     TEST_EQ(journal.records().size(), 1u, "prefix is not committed");
-    TEST_CHECK(data.size() > committed_size);
-    auto recovered = StagingJournal::recover(data, log, key(99));
-    TEST_OK(recovered, "recover uncommitted source-read suffix");
-    TEST_EQ(data.size(), committed_size, "only uncommitted prefix is removed");
+    TEST_EQ(data.size(), committed_size, "source-read failure rolls back the partial record");
     scratch->fail_read = false;
-    if (recovered.ok()) {
-        auto resumed = recovered.take();
-        TEST_OK(stage_plan(resumed, key(2), StagedOutcome::kConverted, streamed, {}),
-                "retry validated owned source");
-        TEST_CHECK(resumed.records()[0].digest == resumed.records()[1].digest);
-    }
+    TEST_OK(stage_plan(journal, key(2), StagedOutcome::kConverted, streamed, {}),
+            "retry on the same journal without recovery");
+    TEST_CHECK(journal.records().size() == 2 && journal.records()[0].digest == journal.records()[1].digest);
     TEST_CHECK(scratch->max_read <= 8192);
 }
 
@@ -480,7 +474,7 @@ void check_streamed_record_metadata() {
         TEST_CHECK(row.sources[0] && row.sources[0]->size() == pattern->size());
         TEST_CHECK(row.present_empty[1]);
         TEST_CHECK(decoded.value().details.json == details.json);
-        std::array<uint8_t, 8192> actual{}, expected{};
+        std::vector<uint8_t> actual(8192), expected(8192);
         for (uint64_t offset = 0; offset < pattern->size(); offset += actual.size()) {
             const auto count =
                 static_cast<size_t>(std::min<uint64_t>(actual.size(), pattern->size() - offset));

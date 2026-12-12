@@ -124,7 +124,7 @@ struct StringName {
 // cleanly.
 util::Result<std::vector<StringName>>
 enumerate_name_id_strings(util::ByteView stream, NameIdStats& stats,
-                          util::ByteBudget* workspace = nullptr);
+                          util::ByteBudget* workspace = nullptr, bool walk_empty_slots = false);
 
 using NameIdRecordCallback = std::function<bool(const NameIdRecord& record)>;
 
@@ -173,7 +173,8 @@ struct NameIdMap {
 util::Result<NameIdMap> read_name_id_map(const std::vector<PcRecord>& properties,
                                          ValueSource& values, NameIdStats& stats,
                                          ndb::FailureLog& failures,
-                                         util::ByteBudget* workspace = nullptr);
+                                         util::ByteBudget* workspace = nullptr,
+                                         bool walk_empty_slots = false);
 
 // [MS-PST] 2.4.7.5: a CRC match is only a candidate. The name itself decides, so a lookup hashes
 // the name, walks the bucket it hashes to, and compares the names of the records that match the

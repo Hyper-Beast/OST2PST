@@ -81,6 +81,23 @@ FileWriter::~FileWriter() {
 Result<FileWriter> FileWriter::create_new(const std::wstring& path) {
     return open(path, OpenMode::kCreate);
 }
+Result<FileWriter> FileWriter::duplicate_empty_output(void* handle) {
+#ifdef _WIN32
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(handle, &size))
+        return io_error("FileWriter.size");
+    if (size.QuadPart)
+        return make_error(ErrorKind::kBadField, "FileWriter.not_empty", 0);
+    HANDLE copy{};
+    if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &copy, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS))
+        return io_error("FileWriter.duplicate");
+    return FileWriter(copy, 0);
+#else
+    (void)handle;
+    return unsupported();
+#endif
+}
 Result<FileWriter> FileWriter::create_temporary(const std::wstring& path) {
     return open(path, OpenMode::kTemporary);
 }

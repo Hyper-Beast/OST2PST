@@ -120,12 +120,25 @@ Result<std::u16string> name_id_string_at(ByteView stream, uint32_t offset) {
 }
 
 Result<std::vector<StringName>> enumerate_name_id_strings(ByteView stream, NameIdStats& stats,
-                                                          util::ByteBudget* workspace) {
+                                                          util::ByteBudget* workspace,
+                                                          bool walk_empty_slots) {
     std::vector<StringName> names;
     uint64_t offset = 0;
+    size_t slots = 0;
     while (offset < stream.size()) {
+        if (++slots > kNameidMaxRecords) {
+            stats.stopped_early = true;
+            break;
+        }
+        // [MS-PST] 2.4.7.4: the length DWORD itself occupies four bytes even
+        // for an empty slot. Outlook can append real names after such a slot.
+        // Do not resolve a NAMEID pointing to the empty slot as a real name.
+        const auto length = stream.u32(offset);
+        if (walk_empty_slots && length.ok() && length.value() == 0) {
+            offset += kNameidStringLengthSize;
+            continue;
+        }
         if (workspace) {
-            const auto length = stream.u32(offset);
             if (length.ok() && length.value() <= kNameidMaxNameBytes && length.value() % 2 == 0 &&
                 stream.in_range(offset + kNameidStringLengthSize, length.value())) {
                 // Engineering allowance for the name/vector and the offset lookup hash.
@@ -210,7 +223,7 @@ Status walk_name_id_records(ByteView stream, const NameIdRecordCallback& callbac
 
 Result<NameIdMap> read_name_id_map(const std::vector<PcRecord>& properties, ValueSource& values,
                                    NameIdStats& stats, FailureLog& failures,
-                                   util::ByteBudget* workspace) {
+                                   util::ByteBudget* workspace, bool walk_empty_slots) {
     NameIdMap map;
 
     // [MS-PST] 2.4.7.5: a reader MUST consult PidTagNameidBucketCount for the bucket count.
@@ -294,7 +307,7 @@ Result<NameIdMap> read_name_id_map(const std::vector<PcRecord>& properties, Valu
     // [MS-PST] 2.4.7.4: the String Stream is packed, so its name offsets are only knowable by
     // walking it from the start. That index is what an N == 1 dwPropertyID gets checked against.
     Result<std::vector<StringName>> enumerated =
-        enumerate_name_id_strings(strings, stats, workspace);
+        enumerate_name_id_strings(strings, stats, workspace, walk_empty_slots);
     if (!enumerated.ok()) {
         return enumerated.error();
     }

@@ -367,6 +367,8 @@ void read_folder_name(const NodeRef& ref, BlockSource& blocks, LtpHeapCounters& 
     if (node.header.b_client_sig != kClientSigPc) {
         return;
     }
+    if (!node.page_map_ok || !node.source)
+        return;
     folder.has_pc = true;
     HeapSource& heap_source = *node.source;
     NodeValueSource values(heap_source, ref.bid_sub, profile, blocks, subnodes, data_trees,
@@ -567,7 +569,7 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
 
     LtpReadReport report;
     report.header = header.value();
-    const Status refusal = ndb::validate_header_refusals(report.header);
+    const Status refusal = ndb::validate_header_refusals(report.header, options.allow_permuted_pst);
     if (!refusal.ok()) {
         report.refusal = refusal.error();
         report.clean = false;
@@ -580,6 +582,11 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         return profile.error();
     }
     report.profile = profile.value();
+    const bool permuted = report.header.b_crypt_method == ndb::kCryptMethodPermute;
+    if (permuted && report.profile != ndb::FileProfile::kPst)
+        return util::make_error(util::ErrorKind::kUnsupported, "HEADER.bCryptMethod",
+                                ndb::kBCryptMethodOffset, report.header.b_crypt_method,
+                                "permutative encoding requires a 512-byte PST layout");
     report.profile_evidence = std::string(ndb::file_profile_name(report.profile)) +
                               ": the root BBT page at " + hex_id(report.header.root.bbt_bref.ib) +
                               " has a valid trailer and dwCRC";
@@ -593,14 +600,16 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     {
         ndb::BTreeWalker btree(ndb::kPageTypeBBT, report.profile, &failures, budget);
         btree.bound_mailbox_counts(options.bounded_mailbox_counts);
+        btree.set_checkpoint(options.cancel);
         walked = btree.walk(file, report.header.root.bbt_bref.ib);
         if (!walked.ok())
             return walked.error();
         report.bbt = btree.stats();
-        report.bbt_index = ndb::BbtIndex::from_entries(btree.take_entries());
+        report.bbt_index = ndb::BbtIndex::from_entries(btree.take_entries(), permuted);
         if (report.bbt_index.duplicates())
             failures.add(report.header.root.bbt_bref.ib, "BBTENTRY.bid",
-                         report.bbt_index.duplicates(), "duplicate block identities");
+                         report.bbt_index.duplicates(),
+                         "block index contains duplicate identities");
     }
     const ndb::BbtIndex& index = report.bbt_index;
 
@@ -610,6 +619,7 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     FileBlockSource blocks(file, report.profile, index, report.blocks, failures);
     NidMap nodes;
     ndb::BTreeWalker nbt(ndb::kPageTypeNBT, report.profile, &failures, budget);
+    nbt.set_checkpoint(options.cancel);
     nbt.bound_mailbox_counts(options.bounded_mailbox_counts);
     nbt.set_nbt_handler([&](const ndb::NbtEntry& entry, uint64_t) {
         nodes.add(entry);
@@ -622,12 +632,14 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         if (entry.bid_sub != 0) {
             ++report.nid_with_bid_sub;
         }
-        if (!options.scan_blocks || entry.bid_data == 0) {
+        if (options.indices_only || !options.scan_blocks || entry.bid_data == 0) {
             return;
         }
 
         // [MS-PST] 2.4.8.4.2 identifies this exact internal NID as an array.
         // Do not feed it to HNHDR or reinterpret other unknown internal node types.
+        if (entry.nid == kNidSearchManagementQueue)
+            return; // The targeted queue pass below reads this non-heap node.
         if (entry.nid == 0x201) {
             const auto data =
                 read_data_tree(blocks, entry.bid_data, report.profile, report.data_trees, failures);
@@ -702,9 +714,9 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
             // [MS-PST] 2.3.1.2 predefines nine bClientSig values and says every other one is
             // reserved and MUST NOT be used. A heap node carrying one of the reserved values is a
             // structure this reader cannot interpret; the libpff notes name those values as table
-            // variants the spec does not define (libpff format notes (see THIRD_PARTY_NOTICES.txt):1455-1470), so
-            // the node is reported as a structure that was not read instead of counted as one that
-            // was.
+            // variants the spec does not define (libpff format notes (see
+            // THIRD_PARTY_NOTICES.txt):1455-1470), so the node is reported as a structure that was
+            // not read instead of counted as one that was.
             report.findings.record(LtpFindingKind::kUnsupportedStructure, entry.nid, entry.bid_data,
                                    "HNHDR.bClientSig",
                                    std::string("bClientSig ") + hex_id(node.header.b_client_sig) +
@@ -768,6 +780,14 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     report.nid_duplicates = nodes.duplicates();
     report.index_workspace_bytes = index_workspace.used();
 
+    if (options.indices_only) {
+        report.nodes = std::move(nodes);
+        report.failure_total = failures.total();
+        report.failures = failures.failures();
+        report.clean = report.failure_total == 0 && report.nid_duplicates == 0;
+        return report;
+    }
+
     // The Name-to-ID Map ([MS-PST] 2.4.7) is a Property Context whose properties are the map's own
     // streams, and in an OST those streams sit in the node's subnodes. The Search Management Queue
     // ([MS-PST] 2.4.8.4.1) is a queue node, not a heap node at all. Both are opened through a
@@ -825,12 +845,29 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     if (smq.ok()) {
         report.smq_present = true;
         if (smq.value().bid_data != 0) {
-            NodeHeap node;
-            if (open_node(other, report.profile, smq.value().nid, smq.value().bid_data, node,
-                          targeted, report.data_trees, report.errors, nullptr,
-                          failures) == NodeOpen::kOk) {
+            std::vector<uint8_t> bytes;
+            uint64_t base = 0;
+            auto data = stream_data_tree(other, smq.value().bid_data, report.profile,
+                report.data_trees, failures, [&](ByteView part) -> Status {
+                    if (part.size() > kQueueMaxItems * kSudSize - bytes.size())
+                        return util::make_error(util::ErrorKind::kUnsupported, "SMQ.workspace",
+                                                part.base(), part.size());
+                    if (budget) {
+                        auto reserved = budget->reserve(2 * part.size(), "SMQ.workspace", part.base());
+                        if (!reserved.ok()) return reserved;
+                    }
+                    if (bytes.empty()) base = part.base();
+                    if (!part.empty()) bytes.insert(bytes.end(), part.data(), part.data() + part.size());
+                    return {};
+                });
+            if (!data.ok()) {
+                tally(report.errors, data.error());
+                report.findings.record(LtpFindingKind::kDecodeFailure, smq.value().nid,
+                    smq.value().bid_data, data.error().field, data.error().detail);
+                if (budget && budget->error()) return *budget->error();
+            } else {
                 const Result<SmqReport> queue =
-                    read_smq(smq.value().nid_parent, node.block.bytes(), failures);
+                    read_smq(smq.value().nid_parent, ByteView(bytes.data(), bytes.size(), base), failures);
                 if (queue.ok()) {
                     report.smq = queue.value().queue;
                     for (const auto& item : queue.value().by_type) {

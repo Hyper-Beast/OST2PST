@@ -21,7 +21,7 @@ public:
     bool empty() const { return size_ == 0; }
 
     bool in_range(uint64_t offset, size_t length) const {
-        return offset < size_ && length <= size_ - offset;
+        return offset <= size_ && length <= size_ - offset;
     }
 
     Result<uint8_t> u8(uint64_t offset) const { return read_le<uint8_t>(offset, 1); }
@@ -33,7 +33,7 @@ public:
         if (!in_range(offset, length)) {
             return truncated(offset, length);
         }
-        return ByteView(data_ + offset, length, base_ + offset);
+        return ByteView(offset ? data_ + offset : data_, length, base_ + offset);
     }
 
 private:

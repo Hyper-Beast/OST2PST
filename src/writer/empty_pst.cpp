@@ -1,5 +1,5 @@
-// The minimum mailbox is the content build with nothing to convert, so the accepted M4 candidate and a
-// content-bearing store come out of the same emitter (src/writer/content.cpp).
+// The minimum mailbox is the content build with nothing to convert, so the accepted M4 candidate
+// and a content-bearing store come out of the same emitter (src/writer/content.cpp).
 #include "ost2pst/writer/empty_pst.h"
 
 #include <utility>
@@ -13,7 +13,7 @@ util::Result<EmptyPstImage> build_empty_pst() {
     if (!outcome.ok()) {
         return outcome.error();
     }
-    return std::move(outcome.value().image);
+    return outcome.take().image;
 }
 
 } // namespace ost2pst::writer

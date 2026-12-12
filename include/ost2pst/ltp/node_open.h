@@ -24,6 +24,14 @@ namespace ost2pst::ltp {
 // what a PC value lookup does. The bytes therefore live here, and every view this struct hands out
 // points at them.
 struct NodeHeap {
+    NodeHeap() = default;
+    NodeHeap(const NodeHeap&) = delete;
+    NodeHeap& operator=(const NodeHeap&) = delete;
+    void reset() { *this = NodeHeap{}; }
+  private:
+    // Only assignment from a fresh, empty heap is safe: source may refer to fragments.
+    NodeHeap& operator=(NodeHeap&&) = default;
+  public:
     std::vector<uint8_t> bytes;
     HnBlock block;
     HnHeader header;

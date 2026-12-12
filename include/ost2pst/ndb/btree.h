@@ -91,6 +91,7 @@ class BTreeWalker {
     const BTreeStats& stats() const { return stats_; }
     std::vector<BbtEntry> take_entries() { return std::move(entries_); }
     void bound_mailbox_counts(bool bounded) { bounded_counts_ = bounded; }
+    void set_checkpoint(std::function<bool()> cancel) { cancel_ = std::move(cancel); }
 
     // entry_ib is the absolute file offset of the leaf page the entry was read from, so a finding
     // about an entry can be located in the file.
@@ -118,6 +119,7 @@ class BTreeWalker {
     std::function<void(const NbtEntry& entry, uint64_t entry_ib)> nbt_handler_;
     util::ByteBudget* workspace_ = nullptr;
     bool bounded_counts_ = false;
+    std::function<bool()> cancel_;
 };
 
 } // namespace ost2pst::ndb

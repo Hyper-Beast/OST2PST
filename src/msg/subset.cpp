@@ -273,7 +273,7 @@ void apply_named_identity(Ctx& ctx, SubsetValue& value) {
 SubsetValue pc_record_value(Ctx& ctx, const ltp::PcRecord& record, ltp::NodeValueSource& values,
                             bool resolve_payload) {
     SubsetValue out;
-    if (!ctx.reserve(8 * sizeof(SubsetValue), "subset.value_workspace")) {
+    if (!ctx.reserve(kSubsetValueWorkspaceBytes, "subset.value_workspace")) {
         out.reason = "item metadata workspace exhausted";
         return out;
     }
@@ -462,7 +462,7 @@ struct TableStats {
 SubsetValue tc_cell_value(Ctx& ctx, const ltp::TcColumn& column, ByteView cell,
                           ltp::NodeValueSource& values) {
     SubsetValue out;
-    if (!ctx.reserve(8 * sizeof(SubsetValue), "subset.cell_workspace")) {
+    if (!ctx.reserve(kSubsetValueWorkspaceBytes, "subset.cell_workspace")) {
         out.reason = "item metadata workspace exhausted";
         return out;
     }
@@ -648,9 +648,6 @@ bool read_table_rows(Ctx& ctx, uint64_t table_nid, uint64_t bid_data, uint64_t b
     if (stats.matrix_short_blocks != 0) {
         ctx.note("table 0x" + hex_u32(static_cast<uint32_t>(table_nid)) + ": " + stats.note);
     }
-    if (stats.matrix_short_blocks != 0) {
-        ctx.note("table 0x" + hex_u32(static_cast<uint32_t>(table_nid)) + ": " + stats.note);
-    }
     stats.matrix_bytes = matrix_bytes;
     stats.matrix_dead_bytes = matrix_bytes - matrix_rows * row_size;
     ctx.report.matrix_short_blocks += stats.matrix_short_blocks;
@@ -658,7 +655,7 @@ bool read_table_rows(Ctx& ctx, uint64_t table_nid, uint64_t bid_data, uint64_t b
     stats.read = true;
     stats.columns = info.info.c_cols;
     for (const ltp::TcColumn& column : info.columns) {
-        if (!ctx.reserve(8 * sizeof(SubsetValue), "subset.column_workspace"))
+        if (!ctx.reserve(kSubsetValueWorkspaceBytes, "subset.column_workspace"))
             return false;
         SubsetValue definition;
         definition.tag = column.tag;
@@ -759,6 +756,13 @@ void read_opaque_object(Ctx& ctx, const ltp::SubnodeRef& attachment_ref,
     if (target.value().bid_sub != 0) {
         ++ctx.report.attachments_with_unread_object;
         append_note(attachment.note, "opaque object with child subnodes is not supported");
+        return;
+    }
+    if (!target.value().bid_data && !attachment.object_ul_size) {
+        attachment.object_data_read = attachment.payload_read = true;
+        attachment.payload_bytes = 0;
+        ++ctx.report.attachments_opaque;
+        ++ctx.report.object_values_carried;
         return;
     }
     if (ctx.options.spool) {
@@ -1137,7 +1141,7 @@ void build_message(Ctx& ctx, const ltp::NodeRef& node, SubsetMessage& message, u
     // Reconcile in both directions. Matching only the rows misses Attachment objects
     // left behind by a missing, unreadable or incomplete table ([MS-PST] 2.4.6.1.3).
     for (const auto& subnode : subnodes) {
-        const auto nid = ltp::subnode_nid_key(subnode.nid);
+        const auto nid = static_cast<uint32_t>(ltp::subnode_nid_key(subnode.nid));
         if (ltp::nid_type(nid) != ltp::kNidTypeAttachment || attachment_rows.contains(nid))
             continue;
         ++ctx.report.attachment_table_failures;

@@ -9,8 +9,11 @@
 #include "ost2pst/util/file_writer.h"
 #ifdef _WIN32
 #define NOMINMAX
+// bcrypt.h requires the Windows type declarations first.
+// clang-format off
 #include <windows.h>
 #include <bcrypt.h>
+// clang-format on
 #endif
 
 namespace ost2pst::util {

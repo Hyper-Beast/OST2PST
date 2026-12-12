@@ -85,10 +85,13 @@ struct LtpReadOptions {
     // Zero preserves the legacy diagnostic reader; full conversion supplies an explicit ceiling.
     uint64_t index_workspace_budget = 0;
     bool scan_blocks = true;   // open every NBTENTRY.bidData and classify its heap node
+    bool indices_only = false; // stop after BBT/NBT; no payload, NameID, queue or folder reads
     bool build_folders = true; // walk the folder hierarchy from NID_ROOT_FOLDER
     uint64_t dump_nid = 0;     // dump this NID's properties as well
     bool dump_requested = false;
     FolderWalkOptions folders;
+    bool allow_permuted_pst = false; // workspace reader; requires SM and validated 512-byte pages
+    std::function<bool()> cancel;
     bool bounded_mailbox_counts = false;
 };
 

@@ -55,7 +55,7 @@ Result<DirectoryPin> DirectoryPin::open(const std::wstring& path, bool resolve_l
     const DWORD flags =
         FILE_FLAG_BACKUP_SEMANTICS | (resolve_link ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
     HANDLE handle =
-        CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                     OPEN_EXISTING, flags, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return io("DirectoryPin.open");

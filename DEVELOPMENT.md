@@ -5,6 +5,20 @@ intended for maintainers and their AI assistants. Read [AGENT.md](AGENT.md) firs
 runtime, archived task history or private mailbox is required to build the public source.
 The user-facing scope, benchmark and license status are in [README.md](README.md).
 
+### Building the converter as a library
+
+OST2PST owns the util, ndb, ltp, msg, writer and conversion layers, the CLI parser
+and the conversion event protocol. When included via CMake `add_subdirectory`,
+it provides `OST2PST::Converter` and the individual static libraries. Executables,
+the native wizard, audit tools and CTest registration belong to the top-level build.
+Call `ost2pst::cli::run_full` from a worker or `run_converter` from a CLI.
+Use the same MSVC runtime as the parent. Only the standalone build opts into the
+audited predecessor list. An embedded worker requires an exact binary match.
+
+Make fixes and add engine regressions here. Exercise the standalone tests and
+the embedding application's integration tests before updating its submodule pin.
+Viewer and Store code stays in the embedding application.
+
 ## 1. Goal and current scope
 
 Build a new Unicode PST from an offline OST, using standalone C++20 code with no Outlook,

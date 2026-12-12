@@ -142,7 +142,7 @@ Result<Header> decode_header(ByteView view) {
     return header;
 }
 
-Status validate_header_refusals(const Header &header) {
+Status validate_header_refusals(const Header &header, bool allow_permuted_pst) {
     DataError failure;
 
     if (header.dw_magic != kDwMagicValue) {
@@ -202,10 +202,11 @@ Status validate_header_refusals(const Header &header) {
         }
         return failure;
     }
-    if (header.b_crypt_method != kCryptMethodNone) {
-        // [MS-PST] 2.2.2.1 + 2.2.2.8.3.1.1: permute/cyclic obfuscation needs the bCryptMethod key.
+    if (header.b_crypt_method != kCryptMethodNone &&
+        !(allow_permuted_pst && header.b_crypt_method == kCryptMethodPermute &&
+          header.w_magic_client == std::array<uint8_t, 2>{'S', 'M'})) {
         if (refuse("HEADER.bCryptMethod", kBCryptMethodOffset, header.b_crypt_method,
-                   "obfuscated blocks are not supported in M0", failure)) {
+                   "unsupported block encoding for this input", failure)) {
             return Status();
         }
         return failure;
