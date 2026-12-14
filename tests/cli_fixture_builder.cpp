@@ -29,11 +29,13 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2 && argc != 4)
         return 1;
     const bool corrupt = argc == 4 && std::wstring(argv[2]) == L"--incomplete";
-    const bool complete = argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt);
+    const bool varied = argc == 4 && std::wstring(argv[2]) == L"--varied";
+    const bool complete =
+        argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt || varied);
     if (argc == 4 && !complete)
         return 1;
     const int count = complete ? _wtoi(argv[3]) : 1;
-    if (count < 1 || count > 2000)
+    if (count < 1 || count > 10000)
         return 1;
     namespace writer = ost2pst::writer;
     writer::StoreRequest request;
@@ -76,8 +78,28 @@ int wmain(int argc, wchar_t** argv) {
                                  {0x3707, 0x001F, text(u"synthetic.bin")}};
     message.attachment_objects.push_back(std::move(attachment));
     message.attachments.rows.push_back({});
-    for (int i = 0; i < count; ++i)
+    for (int i = 0; i < count; ++i) {
         folder.messages.push_back(message);
+        if (varied) {
+            auto& item = folder.messages.back();
+            item.properties.back().value.resize(20 + 2 * (i % 30));
+            item.properties[6].value[0] = static_cast<uint8_t>(i);
+            item.properties[6].value[1] = static_cast<uint8_t>(i >> 8);
+            auto& part = item.attachment_objects.front();
+            part.properties.push_back({0x0E20, 3, {1, 0, 0, 0}});
+            part.properties.push_back({0x3704, 0x1F, text(u"file.bin")});
+            if (i % 2 == 0)
+                part.properties.push_back({0x7FFE, 0x000B, {1, 0, 0, 0}});
+            if (i % 3 == 0)
+                part.properties.push_back({0x370E, 0x001F, text(u"application/octet-stream")});
+            part.payload.resize(1 + (i * 1723) % 32000, 0x45);
+            if (i % 5 == 0) {
+                item.attachment_objects.clear();
+                item.attachments.rows.clear();
+                item.properties[1].value[0] = 17;
+            }
+        }
+    }
     request.folders.push_back(std::move(folder));
     auto built = writer::build_store(request);
     if (!built.ok()) {

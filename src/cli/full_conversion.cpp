@@ -26,9 +26,10 @@
 #include "ost2pst/ltp/layout.h"
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/msg/item_conversion.h"
+#include "ost2pst/msg/pst_consistency.h"
 #include "ost2pst/ndb/probe.h"
-#include "ost2pst/util/file_reader.h"
 #include "ost2pst/util/conversion_space.h"
+#include "ost2pst/util/file_reader.h"
 #include "ost2pst/writer/staging_workspace.h"
 
 namespace ost2pst::cli {
@@ -376,9 +377,16 @@ Status verify_candidate(const std::wstring& path, uint64_t size,
     {
         ndb::ProbeOptions probe_options;
         probe_options.workspace_budget = kFullIndexWorkspaceBudget;
+        probe_options.verify_pst_allocation = true;
+        probe_options.generated_pst = true;
         auto probe = ndb::probe_file(file, probe_options);
         if (!probe.ok())
             return probe.error();
+        if (!probe.value().clean && !probe.value().failures.empty()) {
+            const auto& first = probe.value().failures.front();
+            return util::make_error(util::ErrorKind::kBadField, "full.verify_" + first.field,
+                                    first.offset, first.value, first.detail);
+        }
         if (probe.value().refusal || !probe.value().clean)
             return invalid("full.verify_ndb", probe.value().failure_total, "candidate NDB failed");
     }
@@ -393,6 +401,13 @@ Status verify_candidate(const std::wstring& path, uint64_t size,
     if (census.refusal || !census.clean ||
         census.named_properties != manifest.registry.entries().size())
         return invalid("full.verify_ltp", census.failure_total, "candidate LTP or registry failed");
+    auto consistent = msg::verify_pst_consistency(file, census, true);
+    if (!consistent.ok()) {
+        auto error = consistent.error();
+        if (error.kind != ErrorKind::kIo)
+            error.field = "full.verify_" + error.field;
+        return error;
+    }
     ndb::BlockReadCounters counters;
     ndb::FailureLog failures(20);
     ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, counters, failures);
@@ -454,6 +469,14 @@ Status verify_candidate(const std::wstring& path, uint64_t size,
             value.object_values != value.object_values_carried)
             return invalid("full.verify_population", outcome.item.output_nid,
                            "committed item reread failed");
+        for (const auto& message : value.messages) {
+            auto metadata = msg::verify_attachment_metadata(message);
+            if (!metadata.ok()) {
+                auto error = metadata.error();
+                error.field = "full.verify_" + error.field;
+                return error;
+            }
+        }
     }
     return {};
 }

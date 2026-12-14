@@ -25,6 +25,10 @@ struct ProbeOptions {
     uint64_t max_block_verify = 0;
     AMapBitOrder amap_bit_order = AMapBitOrder::kMostSignificantFirst;
     bool bounded_mailbox_counts = false;
+    // Full PST checks only. The 4K OST profile has different allocation semantics.
+    bool verify_pst_allocation = false;
+    // Require exact coverage for the fixed-page placement used by fresh output.
+    bool generated_pst = false;
 };
 
 // Every block the BBT indexes, opened through its own BBTENTRY: footprint, trailer, cb, the OST

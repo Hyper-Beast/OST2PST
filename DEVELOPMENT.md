@@ -226,6 +226,33 @@ meaning or three failed attempts. Preserve a minimal case; suspect the decoder b
 
 ### Content and identity
 
+For freshly emitted items the message PC and its contents row share the final message
+flags and size. The attachment and associated bits follow the emitted objects and NID
+type (MS-PST 2.4.5–6, MS-OXCMSG 2.2.1.6, libpff mapi.h). Preserve other bits.
+For an existing Integer32 message size use the logical bytes of its external data blocks
+and descendants. For a by-value attachment use logical PC value sizes, including the
+payload and the size property, with typed widths for inline values. Project the final
+size, method, rendering position and short filename into the attachment row. Keep
+object-form attachment sizes separate. These size calculations are writer policies
+measured with SCANPST 16.0.20625.20206 on synthetic fixtures. They do not establish
+universal size constraints for input OST or PST files.
+
+The two-item fixture in `pst_consistency_test.py` originally produced an attachment
+size of 0 and a message size of 131072. Repair of a disposable copy produced 12038
+and 36630. With the attachment size and flags corrected alone, the old message size
+still triggered a contents row mismatch. With both sizes updated, scanning a fresh
+copy produced no findings. The test also alters structural fields and recomputes
+CRCs so success cannot depend on catching a checksum error. The process test
+injects an AMap fault after assembly and checks refusal, absence of published output
+and a successful subsequent resume.
+
+Pre-publication validation additionally checks exact page and block occupancy for the
+writer's layout, dense row matrices and extracted attachment metadata. Read-only PST
+verification permits other reserved allocations and unused matrix slots. Neither path
+implements SCANPST's private recovery operations or establishes Outlook acceptance.
+An existing committed item plan predating the metadata changes keeps its original
+item bytes on resume. A new output path is needed to regenerate every item.
+
 - Manifest creation requires complete indices and a validated NameID map; it does not inspect
   every payload. Source-NID order fixes folder/normal/FAI output IDs before extraction. Failed
   items leave reserved holes; later items must not be renumbered.

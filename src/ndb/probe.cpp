@@ -31,12 +31,15 @@ class UnitMap {
 
     uint64_t units() const { return units_; }
 
-    void mark(uint64_t ib, uint64_t bytes) {
+    bool mark(uint64_t ib, uint64_t bytes) {
+        bool fresh = true;
         const uint64_t first = ib / granularity_;
         const uint64_t last = (ib + bytes + granularity_ - 1) / granularity_;
         for (uint64_t unit = first; unit < last && unit < units_; ++unit) {
+            fresh = fresh && !marked(unit);
             bits_[unit >> 6] |= 1ULL << (unit & 63);
         }
+        return fresh;
     }
 
     bool marked(uint64_t unit) const {
@@ -96,7 +99,9 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
             return read.error();
         }
         ++blocks.verified;
-        units.mark(entry.ib, footprint);
+        if (!units.mark(entry.ib, footprint) && options.verify_pst_allocation &&
+            profile == FileProfile::kPst)
+            failures.add(entry.ib, "AMap.overlap", entry.bid, "overlapping block footprints");
         if (entry.cb > blocks.max_cb) {
             blocks.max_cb = entry.cb;
         }
@@ -193,6 +198,7 @@ Status scan_amap(const util::FileReader& file, FileProfile profile, const Header
                  const ProbeOptions& options, ProbeCounters& counters, FailureLog& failures,
                  const UnitMap& units) {
     AMapCounters& amap = counters.amap;
+    const bool strict = options.verify_pst_allocation && profile == FileProfile::kPst;
     const uint64_t region_units = amap_units(profile);
     uint64_t last_ib = 0;
 
@@ -228,7 +234,8 @@ Status scan_amap(const util::FileReader& file, FileProfile profile, const Header
         const uint8_t* bits = region.bits().data();
         for (uint64_t unit = 0; unit < region_units; ++unit) {
             const uint64_t global = first_unit + unit;
-            if (global >= units.units()) {
+            if (global >= units.units() ||
+                (strict && global >= file.size() / block_granularity(profile))) {
                 break; // [MS-PST] 2.2.2.7.2: the last region may reach past the end of the file
             }
             ++amap.units_mapped;
@@ -240,12 +247,28 @@ Status scan_amap(const util::FileReader& file, FileProfile profile, const Header
                 ++amap.units_agree;
             } else if (mapped) {
                 ++amap.marks_unindexed;
+                if (strict && options.generated_pst)
+                    failures.add(region.ib + unit / 8, "AMap.unowned",
+                                 global * block_granularity(profile),
+                                 "allocated unit has no page or block");
             } else {
                 ++amap.misses_indexed;
+                if (strict)
+                    failures.add(region.ib + unit / 8, "AMap.allocated",
+                                 global * block_granularity(profile),
+                                 "allocated location marked free");
             }
         }
     }
 
+    if (strict) {
+        const auto free = (amap.units_mapped - amap.bits_set) * block_granularity(profile);
+        if (free != header.root.cb_amap_free)
+            failures.add(kRootOffset + kRootCbAMapFreeOffset, "ROOT.cbAMapFree",
+                         header.root.cb_amap_free, "AMap free bytes = " + std::to_string(free));
+        if (last_ib >= file.size() || file.size() - last_ib > amap_interval(profile))
+            failures.add(last_ib, "AMap.coverage", file.size(), "incomplete AMap coverage");
+    }
     if (last_ib == header.root.ib_amap_last) {
         ++amap.last_region_matches_ib_amap_last;
     } else {
@@ -445,6 +468,43 @@ Result<ProbeReport> probe_file(const util::FileReader& file, const ProbeOptions&
     }
     counters.nbt = nbt.stats();
 
+    if (options.verify_pst_allocation && report.profile == FileProfile::kPst) {
+        // [MS-PST] 2.2.2.7.2-3. Include B-tree pages and the AMap/PMap pages
+        // themselves. Other reserved pages need not correspond to BBT entries.
+        auto mark_page = [&](uint64_t ib) {
+            if (!units.mark(ib, page_size(report.profile)))
+                failures.add(ib, "AMap.overlap", ib, "page overlaps another allocation");
+        };
+        for (auto ib : bbt.visited_pages())
+            mark_page(ib);
+        for (auto ib : nbt.visited_pages())
+            mark_page(ib);
+        uint64_t region = 0;
+        for (auto ib : amap_region_offsets(report.profile, report.header.root.ib_amap_last)) {
+            if (ib >= file.size())
+                break;
+            mark_page(ib);
+            auto next = ib + kPstPageSize;
+            if (region % 8 == 0) {
+                mark_page(next);
+                next += kPstPageSize;
+            }
+            // MS-PST 2.2.2.7.5-6 and the measured fixed locations documented
+            // in scripts/verify_full.py. Only fresh output uses this exact layout.
+            if (options.generated_pst) {
+                constexpr auto per_page = page_data_bytes(FileProfile::kPst);
+                if (region >= kDeprecatedMapBytes &&
+                    (region - kDeprecatedMapBytes) % per_page == 0) {
+                    mark_page(next);
+                    next += kPstPageSize;
+                }
+                constexpr auto initial = kDeprecatedMapBytes * 8 * 8;
+                if (region >= initial && (region - initial) % (per_page * 8 * 8) == 0)
+                    mark_page(next);
+            }
+            ++region;
+        }
+    }
     status = scan_amap(file, report.profile, report.header, options, counters, failures, units);
     if (!status) {
         return status.error();

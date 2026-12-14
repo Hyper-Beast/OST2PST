@@ -166,7 +166,16 @@ versions remain refused. The original manifest and all other identity/file check
 
 `--dry-run` checks structures and plans mailbox identities/coverage. It creates no files, does
 not check every payload and does not test destination access. `--verify` checks supported
-structures; it does not compare source content or prove Outlook compatibility.
+structures. For Unicode 512-byte PST files it also checks allocation against indexed blocks
+and pages, the free-byte total, block reference counts and the normal and associated contents
+rows against message IDs, parents, flags and projected sizes. Full conversion also checks the
+fresh layout and attachment metadata before publication. These checks do not compare all
+source content or prove Outlook compatibility.
+
+If Outlook reports errors, keep the original source and first output. Convert to a new path
+to apply item writer changes. Before opening the new file in Outlook, run SCANPST on a local
+copy without repair. Keep the scan log, the aggregate report and the exact Outlook error
+separate. Redact private paths and identifiers before sharing diagnostic information.
 
 | Exit | Meaning |
 | --- | --- |

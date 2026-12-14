@@ -77,6 +77,7 @@ add_library(ost2pst_msg STATIC
   src/msg/mailbox.cpp
   src/msg/node_class.cpp
   src/msg/outcome.cpp
+  src/msg/pst_consistency.cpp
   src/msg/subset.cpp)
 # msg reaches the writer through the request types in writer/content.h: the extractor hands one folder over
 # as values, the writer decides how they become bytes (layer-boundaries.md draws exactly this edge).

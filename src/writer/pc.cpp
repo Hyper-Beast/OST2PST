@@ -18,7 +18,8 @@ using util::make_error;
 using util::Result;
 using util::Status;
 
-Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& local_nids) {
+Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& local_nids,
+                        std::optional<uint64_t> message_child_bytes) {
     // [MS-PST] 2.3.3.3: a PC is a BTH keyed by wPropId, so the records are sorted by it and one id
     // cannot appear twice.
     std::vector<PcProperty> sorted = properties;
@@ -206,6 +207,34 @@ Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& lo
         }
     }
 
+    // [MS-PST] 2.4.5.1.1 names the property but does not specify a formula.
+    // SCANPST 16.0.20625.20206 repairs measured synthetic messages to the sum of
+    // their external data bytes, including the message heap and all descendants.
+    if (message_child_bytes) {
+        for (size_t i = 0; i < sorted.size(); ++i) {
+            if (sorted[i].prop_id != 0x0E08 || sorted[i].prop_type != 3)
+                continue;
+            uint64_t size = *message_child_bytes;
+            for (const auto& child : subnodes)
+                size += child.source ? child.source->size() : child.bytes.size();
+            auto measured = node.heap.stream_blocks([&](util::ByteView block) -> Status {
+                size += block.size();
+                return {};
+            });
+            if (!measured.ok())
+                return measured.error();
+            if (size > INT32_MAX)
+                return make_error(ErrorKind::kUnsupported, "writer.message.size", 0, size);
+            node.message_size = static_cast<uint32_t>(size);
+            auto patched =
+                node.heap.patch(record_allocations[i / leaf_capacity],
+                                (i % leaf_capacity) * ltp::kPcRecordSize + ltp::kPcValueHnidOffset,
+                                *node.message_size);
+            if (!patched.ok())
+                return patched.error();
+            break;
+        }
+    }
     node.subnodes = std::move(subnodes);
     return node;
 }

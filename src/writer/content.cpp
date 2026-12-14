@@ -694,6 +694,20 @@ void ensure_integer(std::vector<PcProperty>& properties, uint16_t prop_id, uint3
                  " has no value in the source, so the writer writes 0 (" + why + ")");
 }
 
+// Fixed-width metadata can arrive from the item spool as well as from memory.
+Result<uint32_t> read_integer(const PcProperty& property) {
+    const auto size = property.source ? property.source->size() : property.value.size();
+    if (property.prop_type != kTypeInteger32 || size != 4)
+        return make_error(ErrorKind::kBadField, "writer.metadata.integer", property.prop_id, size);
+    if (!property.source)
+        return util::ByteView(property.value.data(), property.value.size()).u32(0);
+    std::array<uint8_t, 4> bytes{};
+    auto read = property.source->read_at(0, bytes.data(), bytes.size());
+    if (!read.ok())
+        return read.error();
+    return util::ByteView(bytes.data(), bytes.size()).u32(0);
+}
+
 // The columns of a table the writer emits: the source table's own columns, plus any column the
 // template of [MS-PST] 2.4.5.3.1 / 2.4.6.1.1 says every table of that kind has.
 struct TableColumns {
@@ -1002,18 +1016,30 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
     if (!recipient_nid.ok())
         return recipient_nid.error();
     uint32_t attachment_table_nid = 0;
+    const std::string attachment_context = context + " attachment table";
+    std::vector<uint32_t> attachment_tags;
+    std::vector<TcRow> attachment_rows;
     if (!message.attachment_objects.empty() || !message.attachments.columns.empty()) {
         auto table_nid =
             local_nids.take_at(kAttachmentTableLocalIndex, ltp::kNidTypeAttachmentTable);
         if (!table_nid.ok())
             return table_nid.error();
         attachment_table_nid = table_nid.value();
+        auto columns = table_columns(message.attachments.columns, attachment_template_tags(),
+                                     npid_of_index, attachment_context, builder);
+        if (!columns.ok())
+            return columns.error();
+        auto rows =
+            content_rows(columns.value(), message.attachments.rows, attachment_context, builder);
+        if (!rows.ok())
+            return rows.error();
+        attachment_rows = rows.take();
+        attachment_tags = std::move(columns.take().tags);
     }
 
     // Attachment objects first: [MS-PST] 2.4.6.1.3 makes each Attachment Table row's dwRowID the
     // subnode NID of the object it stands for, so those NIDs have to exist before the table is
     // built.
-    std::vector<uint32_t> attachment_nids;
     std::vector<StoreSubnode> attachment_subnodes;
     for (size_t index = 0; index < message.attachment_objects.size(); ++index) {
         Result<uint32_t> taken = local_nids.take(ltp::kNidTypeAttachment);
@@ -1021,7 +1047,12 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
             return taken.error();
         }
         const uint32_t attachment_nid = taken.value();
-        attachment_nids.push_back(attachment_nid);
+        auto& output_row = attachment_rows[index];
+        output_row.row_id = attachment_nid;
+        set_cell(output_row, attachment_tags, kTagRowIdInt32, le32_bytes(attachment_nid), builder,
+                 attachment_context);
+        set_cell(output_row, attachment_tags, kTagRowVerInt32, le32_bytes(0), builder,
+                 attachment_context);
         const ContentAttachment& attachment = message.attachment_objects[index];
         if ((attachment.has_payload && attachment.has_object_payload) ||
             (attachment.has_embedded &&
@@ -1154,6 +1185,44 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         if (!attachment.has_payload && !carried_message && !carried_object) {
             builder.note(attach_context + ": no 0x3701 payload to write ([MS-PST] 2.4.6.2.2)");
         }
+        // [MS-PST] 2.4.6.1-2. SCANPST measures a by-value attachment by its PC
+        // value bytes (including the payload and 0x0E20 itself), not just 0x3701.
+        // Object attachments have different size semantics; keep their supplied size.
+        uint64_t value_bytes = 0;
+        for (const auto& property : properties) {
+            // Inline values occupy a DWORD slot even for a one-byte Boolean.
+            const auto bytes = ltp::prop_type_is_inline(property.prop_type)
+                                   ? ltp::prop_type_info(property.prop_type).fixed_size
+                               : property.source ? property.source->size()
+                                                 : property.value.size();
+            if (attachment.has_payload && bytes > INT32_MAX - value_bytes)
+                return make_error(ErrorKind::kUnsupported, "writer.attachment.size", index, bytes);
+            value_bytes += bytes;
+        }
+        for (auto& property : properties) {
+            const auto tag = (uint32_t{property.prop_id} << 16) | property.prop_type;
+            if (tag == 0x0E200003 && attachment.has_payload) {
+                auto value = read_integer(property);
+                if (!value.ok())
+                    return value.error();
+                if (value_bytes != value.value()) {
+                    property =
+                        integer_property(kAttachmentTagSize, static_cast<uint32_t>(value_bytes));
+                    builder.note(attach_context + ": synchronized 0x0E20 with attachment values");
+                }
+            }
+            if (tag != 0x0E200003 && tag != 0x37050003 && tag != 0x370B0003 && tag != 0x3704001F)
+                continue;
+            const auto column = std::find(attachment_tags.begin(), attachment_tags.end(), tag);
+            if (column == attachment_tags.end())
+                return make_error(ErrorKind::kBadField, "writer.attachment.column", index, tag);
+            const auto at = static_cast<size_t>(column - attachment_tags.begin());
+            output_row.values[at] = property.value;
+            output_row.sources[at] = property.source;
+            output_row.present_empty[at] = property.value.empty() && !property.source &&
+                                           !ltp::prop_type_is_tc_inline(property.prop_type);
+            ++builder.report.values_written;
+        }
         Result<PcNode> pc = build_pc(properties, object_local_nids);
         if (!pc.ok()) {
             return pc.error();
@@ -1216,29 +1285,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
 
     // Preserve the supplied schema even with zero rows (DEVELOPMENT.md content contract).
     // A message without attachments or a source schema still needs no Attachment Table.
-    if (!attachment_nids.empty() || !message.attachments.columns.empty()) {
-        const std::string attachment_context = context + " attachment table";
-        const auto attachment_columns =
-            table_columns(message.attachments.columns, attachment_template_tags(), npid_of_index,
-                          attachment_context, builder);
-        if (!attachment_columns.ok())
-            return attachment_columns.error();
-        const auto& attachment_tags = attachment_columns.value().tags;
-        Result<std::vector<TcRow>> attachment_result = content_rows(
-            attachment_columns.value(), message.attachments.rows, attachment_context, builder);
-        if (!attachment_result.ok()) {
-            return attachment_result.error();
-        }
-        std::vector<TcRow> attachment_rows = attachment_result.take();
-        for (size_t index = 0; index < attachment_rows.size(); ++index) {
-            TcRow& row = attachment_rows[index];
-            // [MS-PST] 2.4.6.1.3: the row's dwRowID IS the subnode NID of the Attachment object.
-            row.row_id = attachment_nids[index];
-            set_cell(row, attachment_tags, kTagRowIdInt32, le32_bytes(row.row_id), builder,
-                     attachment_context);
-            set_cell(row, attachment_tags, kTagRowVerInt32, le32_bytes(0), builder,
-                     attachment_context);
-        }
+    if (attachment_table_nid) {
         Result<TableBuild> attachment_table = build_content_table(
             attachment_table_nid, attachment_tags, attachment_rows, builder, attachment_context);
         if (!attachment_table.ok()) {
@@ -1250,6 +1297,26 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
     // The Message object's own Property Context.
     std::vector<PcProperty> properties =
         content_properties(message.properties, npid_of_index, context, builder);
+    // [MS-PST] 2.4.6, [MS-OXCMSG] 2.2.1.6 and libpff/mapi.h message flags.
+    // Derive the two structural bits before projecting the PC into its table.
+    for (auto& property : properties) {
+        if (property.prop_id != kMessageTagFlags)
+            continue;
+        auto flags = read_integer(property);
+        if (!flags.ok())
+            return flags.error();
+        constexpr uint32_t has_attach = 0x10;
+        constexpr uint32_t associated = 0x40;
+        auto corrected = flags.value() & ~(has_attach | associated);
+        if (!attachment_rows.empty())
+            corrected |= has_attach;
+        if (ltp::nid_type(build.nid) == ltp::kNidTypeAssocMessage)
+            corrected |= associated;
+        if (corrected != flags.value()) {
+            property = integer_property(kMessageTagFlags, corrected);
+            builder.note(context + ": synchronized attachment and associated message flags");
+        }
+    }
     // [MS-PST] 2.4.3.2 gives an ENTRYID as rgbFlags + the Provider UID + a NID, and
     // DEVELOPMENT.md D7 requires every EntryID of a converted store to carry this store's
     // Provider UID. The source's own 0x0FFF is never copied.
@@ -1295,9 +1362,19 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                      ": 0x3008 written as a copy of the message's 0x3007 ([MS-PST] 2.4.5.1.1 "
                      "requires the tag; no opened reference names a value for it)");
     }
-    Result<PcNode> pc = build_pc(properties, local_nids);
+    uint64_t child_bytes = 0;
+    for (const auto& child : message_subnodes)
+        child_bytes += subtree_bytes(child, builder);
+    for (const auto& child : attachment_subnodes)
+        child_bytes += subtree_bytes(child, builder);
+    Result<PcNode> pc = build_pc(properties, local_nids, child_bytes);
     if (!pc.ok()) {
         return pc.error();
+    }
+    if (pc.value().message_size) {
+        for (auto& property : properties)
+            if (property.prop_id == kMessageTagSize)
+                property = integer_property(kMessageTagSize, *pc.value().message_size);
     }
     Result<std::pair<std::vector<uint64_t>, std::vector<StoreSubnode>>> placed =
         place_node_data(pc.value().heap, pc.value().subnodes, 0, 0, builder);

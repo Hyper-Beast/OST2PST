@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ost2pst/util/crc32.h"
 #include "ost2pst/writer/content.h"
 
 #include "full_conversion.h"
@@ -100,6 +101,20 @@ int child(const std::filesystem::path& source, const std::filesystem::path& outp
             terminate();
         if (point == 91 && value == cli::FullPoint::kVerificationOpen)
             write_bytes(std::filesystem::path(output.wstring() + L".work") / L"candidate.tmp", {});
+        if (point == 94 && value == cli::FullPoint::kVerificationOpen) {
+            // Lose one allocated unit in the first AMap with a valid CRC. The complete
+            // candidate must be refused even though its file size and item counts match.
+            const auto path = std::filesystem::path(output.wstring() + L".work") / L"candidate.tmp";
+            auto data = read_bytes(path);
+            constexpr size_t ib = 0x4400;
+            if (data.size() < ib + 512 || !(data[ib + 2] & 0x80))
+                terminate();
+            data[ib + 2] &= 0x7f;
+            const auto crc = util::crc32({data.data() + ib, 496});
+            for (size_t i = 0; i < 4; ++i)
+                data[ib + 500 + i] = static_cast<uint8_t>(crc >> (8 * i));
+            write_bytes(path, data);
+        }
     };
     hooks.cleanup = [&](writer::CleanupPoint value) {
         if (point == 50 + static_cast<int>(value))
@@ -166,13 +181,15 @@ void check_full_process_recovery() {
     const std::string constrained_text(constrained_report.begin(), constrained_report.end());
     TEST_CHECK(constrained_text.find("\"memory_limit_bytes\":65536") != std::string::npos);
     remove_fixture_output(constrained);
-    const std::vector<int> points{0,  1,  2,  3,  4,  5,  10, 11, 12, 13, 20,
-                                  21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-                                  32, 33, 40, 41, 50, 51, 52, 53, 90, 91, 92};
+    const std::vector<int> points{0,  1,  2,  3,  4,  5,  10, 11, 12, 13, 20, 21,
+                                  22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+                                  40, 41, 50, 51, 52, 53, 90, 91, 92, 94};
     for (int point : points) {
         const auto output = root / (L"case-" + std::to_wstring(point) + L".pst");
         const auto code = run(output, point, false);
         if (point >= 90) {
+            if (point == 94)
+                TEST_EQ(code, 3u, "a CRC-valid AMap inconsistency is a verification failure");
             TEST_CHECK(code != 0 && code != 77 && code != 99);
             TEST_CHECK(!std::filesystem::exists(output));
             TEST_CHECK(!std::filesystem::exists(output.wstring() + L".report.json"));

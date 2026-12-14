@@ -732,7 +732,9 @@ writer::StoreRequest build_many_request(size_t message_count) {
         message.properties.push_back(value_of(0x0E07, kTypeInteger32, le32_bytes(1)));
         message.properties.push_back(
             value_of(0x0E08, kTypeInteger32, le32_bytes(4096u + static_cast<uint32_t>(index))));
-        message.properties.push_back(value_of(0x0E17, kTypeInteger32, le32_bytes(0)));
+        // Use status as the row marker. Message size is regenerated from the output layout.
+        message.properties.push_back(
+            value_of(0x0E17, kTypeInteger32, le32_bytes(4096u + static_cast<uint32_t>(index))));
         message.properties.push_back(value_of(0x3007, kTypeTime, blob(8, static_cast<uint8_t>(index))));
         message.properties.push_back(value_of(0x3008, kTypeTime, blob(8, static_cast<uint8_t>(index))));
         message.properties.push_back(value_of(0x300B, kTypeBinary, blob(16, static_cast<uint8_t>(index))));
@@ -833,11 +835,11 @@ void check_two_block_matrix(const FileReader &file, const writer::StoreOutcome &
     TEST_EQ(rows.size(), message_count, "every Contents Table row is in the RowIndex");
     const ltp::TcColumn *column = nullptr;
     for (const ltp::TcColumn &candidate : table.value().columns) {
-        if (candidate.tag == 0x0E080003) {
+        if (candidate.tag == 0x0E170003) {
             column = &candidate;
         }
     }
-    TEST_CHECK_MSG(column != nullptr, "the Contents Table carries the 0x0E08 column");
+    TEST_CHECK_MSG(column != nullptr, "the Contents Table carries the 0x0E17 column");
     if (column == nullptr) {
         return;
     }
@@ -855,12 +857,12 @@ void check_two_block_matrix(const FileReader &file, const writer::StoreOutcome &
             continue;
         }
         const Result<ltp::TcCell> cell = ltp::tc_column_cell(table.value(), *column, row_bytes.value());
-        TEST_OK(cell, "the 0x0E08 cell of a Contents Table row");
+        TEST_OK(cell, "the 0x0E17 cell of a Contents Table row");
         if (!cell.ok() || !cell.value().exists) {
             continue;
         }
         const Result<uint32_t> stored = cell.value().value.u32(0);
-        TEST_OK(stored, "the 4 bytes the 0x0E08 column holds");
+        TEST_OK(stored, "the 4 bytes the 0x0E17 column holds");
         if (stored.ok()) {
             TEST_EQ(stored.value(), 4096u + static_cast<uint32_t>(row.row_index),
                     "the row carries the message it stands for, read out of its own block");

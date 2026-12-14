@@ -33,12 +33,15 @@ struct PcProperty {
 // ([MS-PST] 2.3.3.3 / 2.3.3.6, and the sample PC of 3.8). A value past 3580 bytes takes no
 // allocation: it is a subnode, and subnodes come out in record order.
 struct PcNode {
+    std::optional<uint32_t> message_size; // when measuring an existing PidTagMessageSize
     HeapImage heap{ltp::kClientSigPc}; // [MS-PST] 2.3.1.2 bClientSig bTypePC
     std::vector<LocalSubnode> subnodes;
 };
 
 // local_nids is this node's own subnode NID supply ([MS-PST] 2.6.1.2.2: subnode NIDs do not come
 // from HEADER.rgnid). It is only used when a value leaves the heap.
-util::Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& local_nids);
+// For a message, pass the bytes under its recipient/attachment tables and attachment objects.
+util::Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& local_nids,
+                              std::optional<uint64_t> message_child_bytes = {});
 
 } // namespace ost2pst::writer

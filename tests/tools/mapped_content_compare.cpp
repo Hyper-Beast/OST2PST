@@ -10,6 +10,7 @@
 
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/msg/mailbox.h"
+#include "ost2pst/msg/pst_consistency.h"
 #include "ost2pst/msg/subset.h"
 #include "ost2pst/util/file_reader.h"
 #include "ost2pst/util/sha256.h"
@@ -84,7 +85,8 @@ bool excluded(const msg::SubsetValue& value, const std::string& path, bool root)
 }
 void values(const std::vector<msg::SubsetValue>& source,
             const std::vector<msg::SubsetValue>& target, const std::string& path,
-            bool schema = false, bool root = false) {
+            bool schema = false, bool root = false,
+            const msg::SubsetAttachment* attachment = nullptr) {
     std::map<std::string, const msg::SubsetValue*> mapped;
     for (const auto& value : target)
         require(mapped.emplace(identity(value), &value).second, path + " duplicate output identity");
@@ -98,7 +100,33 @@ void values(const std::vector<msg::SubsetValue>& source,
         }
         require(found != mapped.end(), path + " missing " + key);
         const auto& output = *found->second;
+        const auto kind = class_of(path);
         if (schema) ++schemas;
+        else if (kind == "message" && value.tag == 0x0E070003) {
+            // Check every bit other than the two derived from NID type and attachments.
+            require(value.readable && output.readable && value.bytes.size() == 4 &&
+                        output.bytes.size() == 4 &&
+                        ((value.declared_bytes ^ output.declared_bytes) & ~uint64_t{0x50}) == 0,
+                    path + " unrelated message flags changed");
+            ++regenerated[kind + ":E07.structural_bits"];
+        } else if ((kind == "message" && value.tag == 0x0E080003) ||
+                   (attachment && value.tag == 0x0E200003 && attachment->payload_read &&
+                    !attachment->object_form)) {
+            require(output.readable && output.bytes.size() == 4 && output.declared_bytes > 0,
+                    path + " invalid regenerated size");
+            ++regenerated[kind + ":" + hex(value.prop_id)];
+        } else if (attachment && kind == "attachment-row" &&
+                   (value.tag == 0x37050003 || value.tag == 0x370B0003 || value.tag == 0x3704001F)) {
+            // A stale row projection is repaired from the PC. Its source PC is
+            // still compared byte-for-byte in the separate attachment comparison.
+            auto pc = std::find_if(attachment->values.begin(), attachment->values.end(),
+                                   [&](const auto& v) { return v.tag == value.tag; });
+            const auto& expected = pc == attachment->values.end() ? value : *pc;
+            require(expected.absent == output.absent && expected.readable == output.readable &&
+                        hash_bytes(expected.bytes, expected.source) == hash_bytes(output.bytes, output.source),
+                    path + " invalid attachment projection " + key);
+            ++regenerated[kind + ":" + hex(value.prop_id)];
+        }
         else if (value.object_named) {
             require(output.object_named, path + " object reference " + key);
             // content.cpp rebuilds the referenced subtree and computes its new ulSize
@@ -127,6 +155,13 @@ void values(const std::vector<msg::SubsetValue>& source,
 void message(const msg::SubsetMessage& a, const msg::SubsetMessage& b, const std::string& path) {
     require(a.pc_read && b.pc_read && a.subnodes_complete && b.subnodes_complete,
             path + " partial message");
+    for (const auto& prop : b.values) {
+        if (prop.tag == 0x0E070003) {
+            const auto expected = (b.attachments.empty() ? 0u : 0x10u) |
+                (ltp::nid_type(b.nid) == ltp::kNidTypeAssocMessage ? 0x40u : 0u);
+            require((prop.declared_bytes & 0x50) == expected, path + " invalid structural flags");
+        }
+    }
     values(a.values, b.values, path + "/message");
     values(a.recipient_columns, b.recipient_columns, path + "/recipient", true);
     values(a.attachment_columns, b.attachment_columns, path + "/attachment-row", true);
@@ -140,8 +175,8 @@ void message(const msg::SubsetMessage& a, const msg::SubsetMessage& b, const std
         const auto& y = b.attachments[i];
         const auto at = path + "/a" + std::to_string(i);
         require(x.pc_read && y.pc_read, at + " attachment PC");
-        values(x.row_values, y.row_values, at + "/attachment-row");
-        values(x.values, y.values, at + "/attachment");
+        values(x.row_values, y.row_values, at + "/attachment-row", false, false, &y);
+        values(x.values, y.values, at + "/attachment", false, false, &y);
         require(x.payload_read == y.payload_read && x.payload_bytes == y.payload_bytes &&
                     x.embedded_read == y.embedded_read && x.object_data_read == y.object_data_read,
                 at + " payload kind or size");
@@ -202,6 +237,7 @@ int wmain(int argc, wchar_t** argv) {
         auto br = take(msg::extract_item(b, bb, item.output_nid, bo));
         valid(ar); valid(br);
         require(ar.messages.size() == 1 && br.messages.size() == 1, "top-level population");
+        require(msg::verify_attachment_metadata(br.messages.front()).ok(), "attachment metadata");
         message(ar.messages.front(), br.messages.front(), hex(item.source_nid));
         std::printf("ITEM %X %X %llu %llu\n", item.source_nid, item.output_nid,
                     static_cast<unsigned long long>(compared),

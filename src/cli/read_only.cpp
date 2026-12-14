@@ -13,6 +13,7 @@
 
 #include "ost2pst/ltp/ltp_read.h"
 #include "ost2pst/msg/mailbox.h"
+#include "ost2pst/msg/pst_consistency.h"
 #include "ost2pst/ndb/crc.h"
 #include "ost2pst/ndb/probe.h"
 #include "ost2pst/util/diagnostic_limits.h"
@@ -39,6 +40,7 @@ int inspect(const std::wstring& input, const std::wstring& output, bool dry_run)
         ndb::ProbeOptions options;
         options.workspace_budget = util::diagnostic_limits::index_accounting;
         options.bounded_mailbox_counts = true;
+        options.verify_pst_allocation = !dry_run;
         auto probed = ndb::probe_file(file, options);
         if (!probed.ok())
             return report_input_error(probed.error());
@@ -84,6 +86,14 @@ int inspect(const std::wstring& input, const std::wstring& output, bool dry_run)
         census.findings.decode_failures) {
         std::printf("%s RESULT: findings present\n", dry_run ? "DRY-RUN" : "VERIFY");
         return 3;
+    }
+    if (!dry_run && census.profile == ndb::FileProfile::kPst) {
+        auto consistent = msg::verify_pst_consistency(file, census, false);
+        if (!consistent.ok()) {
+            std::printf("  %s\nVERIFY RESULT: findings present\n",
+                        util::format_error(consistent.error()).c_str());
+            return 3;
+        }
     }
     if (dry_run) {
         auto planned = msg::build_mailbox_manifest(census);

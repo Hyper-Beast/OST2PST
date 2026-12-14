@@ -151,6 +151,9 @@ if(Python3_Interpreter_FOUND)
       --ost2pst "$<TARGET_FILE:ost2pst>" --ostinfo "$<TARGET_FILE:ostinfo>"
       --fixture-builder "$<TARGET_FILE:cli_fixture_builder>")
   set_tests_properties(cli_read_only_test PROPERTIES TIMEOUT 90)
+  add_test(NAME pst_consistency_test COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/pst_consistency_test.py"
+    "$<TARGET_FILE:ost2pst>" "$<TARGET_FILE:cli_fixture_builder>")
   add_test(NAME truncation_cli_test
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/truncation_cli_test.py"
       --ost2pst "$<TARGET_FILE:ost2pst>" --ostinfo "$<TARGET_FILE:ostinfo>"

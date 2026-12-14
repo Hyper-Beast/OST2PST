@@ -89,6 +89,7 @@ class BTreeWalker {
     util::Status walk(const util::FileReader& file, uint64_t root_ib);
 
     const BTreeStats& stats() const { return stats_; }
+    const auto& visited_pages() const { return visited_; }
     std::vector<BbtEntry> take_entries() { return std::move(entries_); }
     void bound_mailbox_counts(bool bounded) { bounded_counts_ = bounded; }
     void set_checkpoint(std::function<bool()> cancel) { cancel_ = std::move(cancel); }
