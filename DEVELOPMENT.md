@@ -229,11 +229,16 @@ meaning or three failed attempts. Preserve a minimal case; suspect the decoder b
 For freshly emitted items the message PC and its contents row share the final message
 flags and size. The attachment and associated bits follow the emitted objects and NID
 type (MS-PST 2.4.5–6, MS-OXCMSG 2.2.1.6, libpff mapi.h). Preserve other bits.
-For an existing Integer32 message size use the logical bytes of its external data blocks
-and descendants. For a by-value attachment use logical PC value sizes, including the
-payload and the size property, with typed widths for inline values. Project the final
-size, method, rendering position and short filename into the attachment row. Keep
-object-form attachment sizes separate. These size calculations are writer policies
+Reserve a missing Integer32 message size before measuring the logical bytes of its
+external data blocks and descendants. Attachment size includes logical PC values with
+typed widths for inline fields, even when payload data is missing or empty. Count a
+rebuilt embedded message's subtree once in place of its eight-byte object descriptor.
+Keep opaque method-6 object sizes separate. Project size, method, rendering position,
+short filename and any other matching column present in the Attachment Table schema
+from the object PC (excluding row bookkeeping and `0x3701`, narrowing `PtypBoolean`
+from four PC bytes to one TC byte).
+Preserve a Unicode filename found only in the source row by copying it into the PC.
+These size calculations are writer policies
 measured with SCANPST 16.0.20625.20206 on synthetic fixtures. They do not establish
 universal size constraints for input OST or PST files.
 
@@ -250,6 +255,56 @@ Pre-publication validation additionally checks exact page and block occupancy fo
 writer's layout, dense row matrices and extracted attachment metadata. Read-only PST
 verification permits other reserved allocations and unused matrix slots. Neither path
 implements SCANPST's private recovery operations or establishes Outlook acceptance.
+
+Hierarchy rows copy optional Unicode container class (`0x3613001F`), Integer32
+replication flags (`0x0E380003`) and replication identity columns (`0x0E300102`,
+`0x0E330014`, `0x0E340102`) from child folders (MS-PST 2.4.4.3–4). Verification
+resolves the separate PC and TC value references and compares the copied fields for
+normal child folders. The `--metadata 8` synthetic fixture covers these fields, missing
+message size, standalone row filenames, stale long filenames and extra attachment
+columns (`0x370E001F`, `0x7FFE000B`), plus nested, empty and missing payloads. SCANPST
+16.0.20625.20206 reported no findings during the scan phase on the converted fixture.
+Changing only the folder name to 1024 UTF-16 code units (`--long-folder 8`) produced
+a hierarchy row warning in that scan even with byte-identical names. Verification
+compares both full names, including the final code unit. The cause of the SCANPST
+warning remains open.
+With `--metadata 10`, the extra 1024 and 5000 UTF-16 code unit subjects exercise
+a separate contents row warning (SCANPST repaired the 5000-unit TC subnode by sharing
+the PC subnode's `bidData` without truncating either copy). Preserve the full source
+strings. This observation does not establish a PST length limit or justify truncating
+the originals.
+
+### Conversation index compatibility experiment
+
+The synthetic `--conversation 9` input exercises PidTagConversationIndex
+(`0x00710102`, MS-PST 2.4.4.5.1) with 22-byte headers and five-byte response
+levels. Before publication the verifier compares presence, length and streamed
+SHA-256 of the two projections. Read-only verification also compares these values
+when the column is present. Neither operation is a complete Outlook check.
+
+The default writer follows MS-PST 2.3.3.3 and 2.3.4.4.2 for values through 3580
+bytes. On synthetic data, SCANPST 16.0.20625.20206 reported contents table
+mismatches for equal, separately allocated 2052, 2712 and 3577 byte indexes,
+including after repair. A 2047-byte control was clean. A 3582-byte case was
+flagged with independent blocks and clean when the same data block was shared.
+
+`OST2PST_EXPERIMENTAL_CONVERSATION_INDEX=ON` tests a deliberate departure from
+the documented heap placement for 2048–3580 byte conversation indexes. Both
+projections use LTP subnodes so the existing exact-byte comparison can share
+their external block. The cache reserves its last sixteenth for single-block
+LTP values in this range. The budget and reference limit are unchanged.
+Pre-publication checks also require the two data BIDs to match in this range,
+so an exhausted cache can cause verification to stop before publication.
+Use a fresh conversion with a new destination. Keep the option off in shipping
+builds pending compatibility testing in Outlook. Do not truncate either copy.
+
+With `OST2PST_BUILD_AUDIT_TOOLS=ON`, use `PstRowCheck.exe copy.pst HEX_ROW_ID [HEX_ROW_ID ...]`
+on a closed copy of the PST corresponding to a SCANPST log. The tool reports PC
+property tags, byte lengths, storage form, subnode counts, parent folder metadata and
+PC-vs-TC tag/length/value mismatches for normal messages, FAI messages and normal
+folders. It prints selected numeric flags, sizes and counts. It reads the file
+locally without printing mail text, repairing files or contacting a server.
+
 An existing committed item plan predating the metadata changes keeps its original
 item bytes on resume. A new output path is needed to regenerate every item.
 

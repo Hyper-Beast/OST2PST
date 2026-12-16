@@ -8,6 +8,7 @@
 #include "ost2pst/ltp/prop_type.h"
 #include "ost2pst/writer/layout.h"
 
+#include "internal/conversation_index.h"
 #include "internal/put.h"
 
 namespace ost2pst::writer {
@@ -343,7 +344,9 @@ Result<TcNode> build_table_from(const std::vector<TcColumnSpec>& column_specs,
                 continue; // [MS-PST] 2.3.4.4.3: a cell that does not exist has no value
             }
             const auto source = cell_source(row, input);
-            if (source && size > kTcHeapValueMaxBytes) {
+            const bool subnode = size > kTcHeapValueMaxBytes ||
+                                 internal::separate_index(columns[column_index].tag, size);
+            if (source && subnode) {
                 value_in_subnode.set(row_index * columns.size() + column_index, 1);
                 ++subnode_values;
                 continue;
@@ -358,7 +361,7 @@ Result<TcNode> build_table_from(const std::vector<TcColumnSpec>& column_specs,
             if (!scratch)
                 workspace += size * 4;
             const uint64_t cell = row_index * columns.size() + column_index;
-            if (size > kTcHeapValueMaxBytes) {
+            if (subnode) {
                 value_in_subnode.set(cell, 1);
                 ++subnode_values;
                 continue;

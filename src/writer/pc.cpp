@@ -9,6 +9,7 @@
 #include "ost2pst/ltp/layout.h"
 #include "ost2pst/ltp/prop_type.h"
 
+#include "internal/conversation_index.h"
 #include "internal/put.h"
 
 namespace ost2pst::writer {
@@ -103,7 +104,9 @@ Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& lo
                 ErrorKind::kBadField, "PC.dwValueHnid", sorted[index].prop_id, 0,
                 "a variable-size value needs a heap allocation, which cannot be empty");
         }
-        if (sorted[index].value.size() > ltp::kPcHeapValueMax) {
+        const auto tag = (uint32_t{sorted[index].prop_id} << 16) | sorted[index].prop_type;
+        if (sorted[index].value.size() > ltp::kPcHeapValueMax ||
+            (message_child_bytes && internal::separate_index(tag, sorted[index].value.size()))) {
             Result<uint32_t> nid = local_nids.take(ltp::kNidTypeLtp);
             if (!nid.ok()) {
                 return nid.error();

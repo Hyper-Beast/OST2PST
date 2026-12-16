@@ -8,6 +8,7 @@
 #include "ost2pst/ltp/pc.h"
 #include "ost2pst/ltp/tc.h"
 #include "ost2pst/msg/item_conversion.h"
+#include "ost2pst/msg/pst_consistency.h"
 #include "ost2pst/writer/pc.h"
 #include "ost2pst/writer/tc.h"
 
@@ -364,6 +365,13 @@ void check_empty_attachment() {
         if (item.ok())
             inspect(item.take().content.plan, [&](const msg::SubsetMessage& read) {
                 TEST_EQ(read.attachments.size(), 3u, "empty, missing and embedded attachments");
+                TEST_OK(msg::verify_attachment_metadata(read), "nested attachment sizes");
+                auto stale = read;
+                ++stale.attachments.back().object_ul_size;
+                const auto checked = msg::verify_attachment_metadata(stale);
+                TEST_CHECK(!checked.ok());
+                if (!checked.ok())
+                    TEST_STR(checked.error().field, "attachment.size", "stale embedded size");
                 size_t found = 0;
                 for (const auto& object : read.attachments) {
                     for (const auto& value : object.values)
@@ -410,6 +418,64 @@ void check_index_budget() {
     TEST_CHECK(census.bbt_index.bytes() > 128ull * 1024 * 1024);
     TEST_OK(msg::build_mailbox_manifest(census), "manifest reuses the already budgeted BBT");
 }
+
+void check_projection_sync() {
+    auto utf16 = [](std::u16string_view text) {
+        std::vector<uint8_t> out;
+        for (char16_t ch : text) {
+            out.push_back(static_cast<uint8_t>(ch));
+            out.push_back(static_cast<uint8_t>(ch >> 8));
+        }
+        return out;
+    };
+    writer::ContentMessage message;
+    // Inline absent integer in the PC must project as 4 zero bytes in the Contents Table row.
+    message.properties.push_back({0x0017, 0x0003, {}, false, {}, true});
+    writer::ContentAttachment attachment;
+    attachment.has_payload = true;
+    attachment.payload = {1, 2, 3, 4};
+    attachment.properties = {{0x3705, 0x0003, {1, 0, 0, 0}},
+                             {0x370E, 0x001F, utf16(u"application/pdf")},
+                             {0x7FFE, 0x000B, {1, 0, 0, 0}}};
+    message.attachment_objects.push_back(std::move(attachment));
+    message.attachments.columns = {{0x370E001F}, {0x7FFE000B}};
+    message.attachments.rows = {
+        {0, {{0x370E001F, utf16(u"text/plain")}, {0x7FFE000B, {0}}}}};
+    auto item = writer::build_item_plan(message, 0x200024, 0x8082, 1);
+    TEST_OK(item, "build item with extra attachment columns and inline-absent message prop");
+    if (!item.ok())
+        return;
+    const auto& built = item.value();
+    // 0x00170003 is the first column of the normal Contents Table template (MS-PST 2.4.4.5.1).
+    const std::vector<uint8_t> zero4(4, 0);
+    TEST_CHECK(!built.row.values.empty() && built.row.values.front() == zero4);
+    inspect(built.content.plan, [&](const msg::SubsetMessage& read) {
+        TEST_OK(msg::verify_attachment_metadata(read), "projected attachment metadata matches PC");
+        TEST_EQ(read.attachments.size(), 1u, "one attachment");
+        auto stale = read;
+        for (auto& cell : stale.attachments.front().row_values) {
+            if (cell.tag == 0x7FFE000B) {
+                cell.source.reset();
+                cell.bytes = {0};
+            }
+        }
+        const auto bad_bool = msg::verify_attachment_metadata(stale);
+        TEST_CHECK(!bad_bool.ok());
+        if (!bad_bool.ok())
+            TEST_STR(bad_bool.error().field, "attachment.row_metadata", "stale attachment boolean");
+        auto stale_mime = read;
+        for (auto& cell : stale_mime.attachments.front().row_values) {
+            if (cell.tag == 0x370E001F) {
+                cell.source.reset();
+                cell.bytes = utf16(u"text/plain");
+            }
+        }
+        const auto bad_mime = msg::verify_attachment_metadata(stale_mime);
+        TEST_CHECK(!bad_mime.ok());
+        if (!bad_mime.ok())
+            TEST_STR(bad_mime.error().field, "attachment.row_metadata", "stale attachment mime");
+    });
+}
 } // namespace
 
 int main() {
@@ -419,5 +485,6 @@ int main() {
     check_mv();
     check_empty_attachment();
     check_index_budget();
+    check_projection_sync();
     return test::finish("conversion_regressions_test");
 }

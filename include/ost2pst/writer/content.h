@@ -166,6 +166,7 @@ struct FolderSummary {
     bool has_hidden_unread = false;
     uint32_t hidden_count = 0; // existing source counts, copied into hierarchy rows
     uint32_t hidden_unread = 0;
+    std::vector<ContentCell> hierarchy_properties; // optional copied columns, MS-PST 2.4.4.4.1
 };
 
 struct FolderPlanRequest {

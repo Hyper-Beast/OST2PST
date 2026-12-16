@@ -99,6 +99,12 @@ add_library(ost2pst_writer STATIC
   src/writer/content.cpp
   src/writer/empty_pst.cpp)
 target_link_libraries(ost2pst_writer PUBLIC ost2pst_ltp)
+option(OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
+       "Test shared storage of large conversation indexes with classic Outlook" OFF)
+if(OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
+  target_compile_definitions(ost2pst_writer PRIVATE OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
+  target_compile_definitions(ost2pst_msg PRIVATE OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
+endif()
 
 add_library(ost2pst_cli STATIC src/cli/read_only.cpp)
 target_link_libraries(ost2pst_cli PUBLIC ost2pst_msg)
@@ -165,4 +171,6 @@ if(WIN32 AND OST2PST_BUILD_AUDIT_TOOLS)
   target_link_libraries(verify_pst_refs PRIVATE ost2pst_ltp)
   add_executable(mapped_content_compare tests/tools/mapped_content_compare.cpp)
   target_link_libraries(mapped_content_compare PRIVATE ost2pst_msg)
+  add_executable(PstRowCheck tests/tools/pst_row_check.cpp)
+  target_link_libraries(PstRowCheck PRIVATE ost2pst_ltp)
 endif()

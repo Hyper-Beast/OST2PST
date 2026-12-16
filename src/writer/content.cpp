@@ -338,7 +338,28 @@ struct HierarchyChild {
     bool has_hidden_unread = false;
     uint32_t hidden_count = 0;
     uint32_t hidden_unread = 0;
+    std::vector<ContentCell> hierarchy_properties;
 };
+
+bool is_copied_hierarchy_tag(uint32_t tag) {
+    return tag == 0x0E300102 || tag == 0x0E330014 || tag == 0x0E340102 || tag == 0x0E380003 ||
+           tag == 0x3613001F;
+}
+
+// [MS-PST] 2.4.4.3-4: the parent row duplicates these optional child PC properties.
+// Match the column tags of our Outlook hierarchy template and keep the first PC occurrence.
+std::vector<ContentCell> hierarchy_properties(const std::vector<ContentProperty>& properties) {
+    std::vector<ContentCell> result;
+    std::set<uint16_t> seen;
+    for (const auto& p : properties) {
+        if (p.named || !seen.insert(p.prop_id).second)
+            continue;
+        const auto tag = (uint32_t{p.prop_id} << 16) | p.prop_type;
+        if (is_copied_hierarchy_tag(tag))
+            result.push_back({tag, p.value, p.absent, p.source});
+    }
+    return result;
+}
 
 Result<std::vector<TcRow>> hierarchy_rows(const std::vector<HierarchyChild>& children) {
     const std::vector<uint32_t>& tags = hierarchy_template_tags();
@@ -372,11 +393,39 @@ Result<std::vector<TcRow>> hierarchy_rows(const std::vector<HierarchyChild>& chi
         row.row_id = child.nid;
         row.values = std::vector<std::vector<uint8_t>>(tags.size());
         row.values[name_column] = utf16_bytes(child.name);
+        if (child.name.empty()) {
+            row.present_empty.resize(tags.size());
+            row.present_empty[name_column] = true;
+        }
         row.values[count_column] = le32_bytes(child.content_count);
         row.values[unread_column] = le32_bytes(child.content_unread);
         row.values[subfolders_column] = {static_cast<uint8_t>(child.subfolders != 0 ? 1 : 0)};
         row.values[row_id_column] = le32_bytes(child.nid);
         row.values[row_ver_column] = le32_bytes(0);
+        if (!child.hierarchy_properties.empty()) {
+            row.sources.resize(tags.size());
+            row.present_empty.resize(tags.size());
+            for (const auto& p : child.hierarchy_properties) {
+                const size_t col = column_of(p.tag);
+                if (col == tags.size() || !is_copied_hierarchy_tag(p.tag))
+                    return make_error(ErrorKind::kBadField, "hierarchy.column", child.nid, p.tag);
+                const uint16_t type = static_cast<uint16_t>(p.tag & 0xFFFFu);
+                const uint64_t size = p.source ? p.source->size() : p.value.size();
+                if (p.absent || size == 0) {
+                    if (ltp::prop_type_is_inline(type))
+                        row.values[col].assign(ltp::prop_type_info(type).fixed_size, 0);
+                    else if (!ltp::prop_type_is_tc_inline(type))
+                        row.present_empty[col] = true;
+                } else if (ltp::prop_type_is_tc_inline(type) &&
+                           size != ltp::prop_type_info(type).fixed_size) {
+                    return make_error(ErrorKind::kBadField, "hierarchy.column_size", child.nid,
+                                      p.tag);
+                } else {
+                    row.values[col] = p.value;
+                    row.sources[col] = p.source;
+                }
+            }
+        }
         // MS-PST 2.4.4.4.1: copy existing hidden counts from the child PC.
         if (child.has_hidden_count && hidden_count_column < tags.size())
             row.values[hidden_count_column] = le32_bytes(child.hidden_count);
@@ -1090,6 +1139,25 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                                attach_context);
             }
         }
+        // [MS-PST] 2.4.6.1 and PidTagAttachLongFilename (Microsoft MAPI).
+        // A row may be the only copy of a filename. Preserve it in the object
+        // before measuring size, then use the object as the row authority.
+        for (const uint16_t id : {uint16_t{0x3704}, uint16_t{0x3707}}) {
+            if (has_property(properties, id))
+                continue;
+            const auto* cell = row_cell(row, id);
+            if (!cell || tag_type(cell->tag) != kTypeUnicode)
+                continue;
+            PcProperty name;
+            name.prop_id = id;
+            name.prop_type = kTypeUnicode;
+            name.value = cell->value;
+            name.source = cell->source;
+            if (name.value.empty() && !name.source)
+                name.value_hnid = 0;
+            properties.push_back(std::move(name));
+            ++builder.report.values_written;
+        }
         if (attachment.has_payload) {
             properties.push_back(binary_property(kTagAttachData, attachment.payload));
             properties.back().source = attachment.payload_source;
@@ -1102,6 +1170,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         StoreSubnode attached_subnode;
         bool carried_message = false;
         bool carried_object = false;
+        uint64_t embedded_bytes = 0;
         if (attachment.has_object_payload) {
             // MS-PST 2.3.3.5: regenerate Nid and ulSize around the unchanged object bytes.
             // Raw data uses the existing NID_TYPE_LTP subnode allocation, not a source NID.
@@ -1164,6 +1233,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                 return embedded.error();
             }
             const uint64_t carried_bytes = subtree_bytes(embedded.value().subnode, builder);
+            embedded_bytes = carried_bytes;
             if (carried_bytes > UINT32_MAX)
                 return make_error(ErrorKind::kUnsupported, "PtypObject.ulSize", index, carried_bytes);
             properties.push_back(object_property(kTagAttachData, embedded.value().nid,
@@ -1185,23 +1255,27 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         if (!attachment.has_payload && !carried_message && !carried_object) {
             builder.note(attach_context + ": no 0x3701 payload to write ([MS-PST] 2.4.6.2.2)");
         }
-        // [MS-PST] 2.4.6.1-2. SCANPST measures a by-value attachment by its PC
-        // value bytes (including the payload and 0x0E20 itself), not just 0x3701.
-        // Object attachments have different size semantics; keep their supplied size.
-        uint64_t value_bytes = 0;
+        // [MS-PST] 2.4.6.1-2. SCANPST counts logical PC values including 0x0E20.
+        // For an attached message, count the rebuilt subtree in place of the
+        // PtypObject descriptor. Preserve opaque method-6 sizes separately.
+        uint64_t value_bytes = embedded_bytes;
+        if (value_bytes > INT32_MAX)
+            return make_error(ErrorKind::kUnsupported, "writer.attachment.size", index, value_bytes);
         for (const auto& property : properties) {
+            if (carried_object || (carried_message && property.prop_id == kTagAttachData))
+                continue;
             // Inline values occupy a DWORD slot even for a one-byte Boolean.
             const auto bytes = ltp::prop_type_is_inline(property.prop_type)
                                    ? ltp::prop_type_info(property.prop_type).fixed_size
                                : property.source ? property.source->size()
                                                  : property.value.size();
-            if (attachment.has_payload && bytes > INT32_MAX - value_bytes)
+            if (bytes > INT32_MAX - value_bytes)
                 return make_error(ErrorKind::kUnsupported, "writer.attachment.size", index, bytes);
             value_bytes += bytes;
         }
         for (auto& property : properties) {
             const auto tag = (uint32_t{property.prop_id} << 16) | property.prop_type;
-            if (tag == 0x0E200003 && attachment.has_payload) {
+            if (tag == 0x0E200003 && !carried_object) {
                 auto value = read_integer(property);
                 if (!value.ok())
                     return value.error();
@@ -1211,16 +1285,36 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                     builder.note(attach_context + ": synchronized 0x0E20 with attachment values");
                 }
             }
-            if (tag != 0x0E200003 && tag != 0x37050003 && tag != 0x370B0003 && tag != 0x3704001F)
+            if (property.prop_id == kTagLtpRowId || property.prop_id == kTagLtpRowVer ||
+                property.prop_id == kTagAttachData)
                 continue;
             const auto column = std::find(attachment_tags.begin(), attachment_tags.end(), tag);
-            if (column == attachment_tags.end())
-                return make_error(ErrorKind::kBadField, "writer.attachment.column", index, tag);
+            const bool required_projection =
+                tag == 0x0E200003 || tag == 0x37050003 || tag == 0x370B0003 || tag == 0x3704001F;
+            if (column == attachment_tags.end()) {
+                if (required_projection)
+                    return make_error(ErrorKind::kBadField, "writer.attachment.column", index, tag);
+                continue; // Optional column. Keep the source schema.
+            }
             const auto at = static_cast<size_t>(column - attachment_tags.begin());
-            output_row.values[at] = property.value;
-            output_row.sources[at] = property.source;
-            output_row.present_empty[at] = property.value.empty() && !property.source &&
-                                           !ltp::prop_type_is_tc_inline(property.prop_type);
+            if (property.source) {
+                output_row.values[at].clear();
+                output_row.present_empty[at] = false;
+                output_row.sources[at] = property.source;
+            } else if (!property.value.empty()) {
+                output_row.sources[at].reset();
+                output_row.present_empty[at] = false;
+                output_row.values[at] =
+                    row_cell_from_pc_value(property.prop_type, property.value);
+            } else if (ltp::prop_type_is_inline(property.prop_type)) {
+                output_row.sources[at].reset();
+                output_row.present_empty[at] = false;
+                output_row.values[at].assign(ltp::prop_type_info(property.prop_type).fixed_size, 0);
+            } else {
+                output_row.values[at].clear();
+                output_row.sources[at].reset();
+                output_row.present_empty[at] = !ltp::prop_type_is_tc_inline(property.prop_type);
+            }
             ++builder.report.values_written;
         }
         Result<PcNode> pc = build_pc(properties, object_local_nids);
@@ -1330,6 +1424,11 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         builder.note(context + ": the source PC carries no 0x" + hex4(tag) +
                      ", which [MS-PST] 2.4.5.1.1 requires");
     }
+    // [MS-PST] 2.4.5.1.1. Reserve the record before measuring the final PC in build_pc.
+    if (!has_property(properties, kMessageTagSize)) {
+        properties.push_back(integer_property(kMessageTagSize, 0));
+        ++builder.report.values_written;
+    }
     // 0x0E17 PidTagMessageStatus and 0x3008 PidTagLastModificationTime are the two required tags
     // this sample has no value for (research/subset-measurements.md). The writer writes 0 for the
     // status and copies the message's own 0x3007 for the modification time; no opened reference
@@ -1438,6 +1537,8 @@ TcRow message_row(const MessageBuild& message, const std::vector<uint32_t>& tags
                 row.sources[column] = property.source;
             } else if (!property.value.empty()) {
                 row.values[column] = row_cell_from_pc_value(type, property.value);
+            } else if (ltp::prop_type_is_inline(type)) {
+                row.values[column].assign(ltp::prop_type_info(type).fixed_size, 0);
             } else {
                 row.present_empty[column] = !ltp::prop_type_is_tc_inline(type);
             }
@@ -2155,6 +2256,7 @@ Result<StoreOutcome> build_store(const StoreRequest& request) {
         child.content_unread =
             0; // [MS-PST] 2.4.4.1.1 requires the property and names no rule for its value
         child.subfolders = subfolders;
+        child.hierarchy_properties = hierarchy_properties(folder.properties);
         children_of[folder.parent_nid].push_back(child);
     }
 
@@ -2239,6 +2341,7 @@ HierarchyChild hierarchy_child(const FolderSummary& folder) {
     child.has_hidden_unread = folder.has_hidden_unread;
     child.hidden_count = folder.hidden_count;
     child.hidden_unread = folder.hidden_unread;
+    child.hierarchy_properties = folder.hierarchy_properties;
     return child;
 }
 
@@ -2341,6 +2444,7 @@ Result<FolderSummary> reconcile_folder_summary(FolderSummary summary,
         counts.emplace(property.prop_id, util::ByteView(bytes.data(), bytes.size()).u32(0).value());
     }
     summary.has_hidden_count = counts.contains(0x6635);
+    summary.hierarchy_properties = hierarchy_properties(properties);
     summary.has_hidden_unread = counts.contains(0x6636);
     summary.hidden_count = summary.has_hidden_count ? counts.at(0x6635) : 0;
     summary.hidden_unread = summary.has_hidden_unread ? counts.at(0x6636) : 0;

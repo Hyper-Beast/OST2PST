@@ -239,6 +239,39 @@ void check_shared_assembly() {
     }
 }
 
+void check_late_conversation_index() {
+    MemoryFile data, log, output;
+    auto made = StagingJournal::create(data, log, key(99));
+    TEST_OK(made, "late index journal");
+    if (!made.ok())
+        return;
+    auto journal = made.take();
+    StorePlan plan;
+    plan.rgnid.resize(32);
+    for (uint32_t i = 0; i < 16; ++i) {
+        plan.blocks.push_back({{static_cast<uint8_t>(i)}});
+        plan.nodes.push_back({0x200024u + i * 32, 0, {i}, {}});
+    }
+    // The two independent local subnode IDs refer to identical index bytes.
+    plan.blocks.push_back({std::vector<uint8_t>(2712, 0x55)});
+    plan.nodes.back().subnodes.push_back({0x3F, {16}, {}});
+    TEST_OK(stage_plan(journal, key(1), StagedOutcome::kConverted, plan, {}), "late message");
+    StorePlan table;
+    table.blocks.push_back({{0x7C}});
+    table.blocks.push_back({std::vector<uint8_t>(2712, 0x55)});
+    table.nodes.push_back({0x808E, 0, {0}, {{0x5F, {1}, {}}}});
+    TEST_OK(stage_plan(journal, key(2), StagedOutcome::kConverted, table, {}), "late table");
+    StagedAssemblyStats stats;
+    TEST_OK(assemble_staged(journal, output, {16}, &stats), "bounded late index");
+    TEST_CHECK(stats.index_saturated);
+    TEST_EQ(stats.index_entries, 16u, "respect fixed cache capacity");
+#ifdef OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
+    TEST_EQ(stats.avoided_payload_bytes, 2712u, "retain the late index for the contents table");
+#else
+    TEST_EQ(stats.avoided_payload_bytes, 0u, "ordinary cache remains first-come first-served");
+#endif
+}
+
 void check_sharing_collision_budget_and_ref_limit() {
     // Equal CRC32, equal length, different actual content. Sharing must compare bytes.
     const std::vector<uint8_t> a{0xD6, 0xAD, 0x77, 0xB8, 0xAD, 0x02, 0xBB, 0x31};
@@ -497,6 +530,7 @@ void check_streamed_record_metadata() {
 int main() {
     check_more_than_one_million_blocks();
     check_shared_assembly();
+    check_late_conversation_index();
     check_sharing_collision_budget_and_ref_limit();
     check_roundtrip_and_assembly();
     check_validation_and_io();

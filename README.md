@@ -168,8 +168,10 @@ versions remain refused. The original manifest and all other identity/file check
 not check every payload and does not test destination access. `--verify` checks supported
 structures. For Unicode 512-byte PST files it also checks allocation against indexed blocks
 and pages, the free-byte total, block reference counts and the normal and associated contents
-rows against message IDs, parents, flags and projected sizes. Full conversion also checks the
-fresh layout and attachment metadata before publication. These checks do not compare all
+rows against message IDs, parents, flags, projected sizes and conversation indexes
+when that column exists. It compares hierarchy rows
+with child folder properties such as names, classes and counts. Full conversion also checks
+the fresh layout and attachment metadata before publication. These checks do not compare all
 source content or prove Outlook compatibility.
 
 If Outlook reports errors, keep the original source and first output. Convert to a new path

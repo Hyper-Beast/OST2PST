@@ -110,21 +110,32 @@ void values(const std::vector<msg::SubsetValue>& source,
                     path + " unrelated message flags changed");
             ++regenerated[kind + ":E07.structural_bits"];
         } else if ((kind == "message" && value.tag == 0x0E080003) ||
-                   (attachment && value.tag == 0x0E200003 && attachment->payload_read &&
-                    !attachment->object_form)) {
+                   (attachment && value.tag == 0x0E200003 &&
+                    (!attachment->object_form || attachment->embedded_read))) {
             require(output.readable && output.bytes.size() == 4 && output.declared_bytes > 0,
                     path + " invalid regenerated size");
             ++regenerated[kind + ":" + hex(value.prop_id)];
-        } else if (attachment && kind == "attachment-row" &&
-                   (value.tag == 0x37050003 || value.tag == 0x370B0003 || value.tag == 0x3704001F)) {
+        } else if (attachment && kind == "attachment-row" && value.prop_id != 0x67F2 &&
+                   value.prop_id != 0x67F3 && value.prop_id != 0x3701 &&
+                   std::any_of(attachment->values.begin(), attachment->values.end(),
+                               [&](const auto& v) { return v.tag == value.tag; })) {
             // A stale row projection is repaired from the PC. Its source PC is
             // still compared byte-for-byte in the separate attachment comparison.
             auto pc = std::find_if(attachment->values.begin(), attachment->values.end(),
                                    [&](const auto& v) { return v.tag == value.tag; });
-            const auto& expected = pc == attachment->values.end() ? value : *pc;
-            require(expected.absent == output.absent && expected.readable == output.readable &&
-                        hash_bytes(expected.bytes, expected.source) == hash_bytes(output.bytes, output.source),
-                    path + " invalid attachment projection " + key);
+            const auto& expected = *pc;
+            if (expected.prop_type == 0x000B) {
+                const bool set = std::any_of(expected.bytes.begin(), expected.bytes.end(),
+                                             [](uint8_t b) { return b != 0; });
+                require(expected.readable && output.readable && output.bytes.size() == 1 &&
+                            (output.bytes[0] != 0) == set,
+                        path + " invalid attachment boolean projection " + key);
+            } else {
+                require(expected.absent == output.absent && expected.readable == output.readable &&
+                            hash_bytes(expected.bytes, expected.source) ==
+                                hash_bytes(output.bytes, output.source),
+                        path + " invalid attachment projection " + key);
+            }
             ++regenerated[kind + ":" + hex(value.prop_id)];
         }
         else if (value.object_named) {

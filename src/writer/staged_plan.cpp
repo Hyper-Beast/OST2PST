@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "ost2pst/ndb/layout.h"
+#include "ost2pst/ltp/layout.h"
 #include "ost2pst/util/crc32.h"
 
 #include "internal/block_index.h"
@@ -344,7 +345,9 @@ class SharingIndex {
             if (slot >= refs.size())
                 return invalid("staged_plan.block_slot", slot, "local block slot is out of range");
             used[static_cast<size_t>(slot)] = true;
-            auto shared = select(refs[static_cast<size_t>(slot)]);
+            const bool single_value = node.data_blocks.size() == 1 &&
+                                      ltp::nid_type(node.nid) == ltp::kNidTypeLtp;
+            auto shared = select(refs[static_cast<size_t>(slot)], single_value);
             if (!shared.ok())
                 return shared.error();
             slot = shared.value();
@@ -392,7 +395,7 @@ class SharingIndex {
         return slot;
     }
 
-    Result<uint64_t> select(const StagedBlockRef& ref) {
+    Result<uint64_t> select(const StagedBlockRef& ref, bool single_value) {
         ++stats.block_references;
         if (heads_.empty())
             return append(ref);
@@ -428,7 +431,17 @@ class SharingIndex {
         auto next = append(ref);
         if (!next.ok())
             return next.error();
-        if (entries_.size() < capacity_) {
+        uint32_t limit = capacity_;
+#ifdef OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
+        // Folder tables arrive after all messages. Keep a bounded portion of
+        // the existing budget for small LTP values even after a large mailbox
+        // fills the ordinary cache. Byte comparison and cRef caps still apply.
+        if (!single_value || ref.size < 2048 || ref.size > 3580)
+            limit -= capacity_ / 16;
+#else
+        (void)single_value;
+#endif
+        if (entries_.size() < limit) {
             const auto index = static_cast<uint32_t>(entries_.size());
             entries_.push_back({next.value(), fingerprint, heads_[bucket], ref.size, 1});
             heads_[bucket] = index;

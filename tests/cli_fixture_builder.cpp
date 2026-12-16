@@ -30,12 +30,16 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     const bool corrupt = argc == 4 && std::wstring(argv[2]) == L"--incomplete";
     const bool varied = argc == 4 && std::wstring(argv[2]) == L"--varied";
+    const bool long_folder = argc == 4 && std::wstring(argv[2]) == L"--long-folder";
+    const bool metadata = long_folder || (argc == 4 && std::wstring(argv[2]) == L"--metadata");
+    const bool conversation = argc == 4 && std::wstring(argv[2]) == L"--conversation";
     const bool complete =
-        argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt || varied);
+        argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt || varied || metadata ||
+                      conversation);
     if (argc == 4 && !complete)
         return 1;
     const int count = complete ? _wtoi(argv[3]) : 1;
-    if (count < 1 || count > 10000)
+    if (count < 1 || count > (conversation ? 12000 : 10000))
         return 1;
     namespace writer = ost2pst::writer;
     writer::StoreRequest request;
@@ -78,8 +82,85 @@ int wmain(int argc, wchar_t** argv) {
                                  {0x3707, 0x001F, text(u"synthetic.bin")}};
     message.attachment_objects.push_back(std::move(attachment));
     message.attachments.rows.push_back({});
+    if (conversation) {
+        folder.properties.push_back({0x3613, 0x001F, text(u"IPF.Note")});
+        message.attachment_objects.clear();
+        message.attachments.rows.clear();
+        message.properties.pop_back(); // No synthetic body subnode.
+    }
+    if (metadata) {
+        folder.properties.push_back({0x3613, 0x001F, text(u"IPF.Note")});
+        if (long_folder)
+            folder.name = std::u16string(1023, u'f') + u"Z";
+        folder.properties.push_back({0x0E38, 3, {1, 0, 0, 0}});
+        folder.properties.push_back({0x0E30, 0x0102, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66}});
+        folder.properties.push_back(
+            {0x0E33, 0x0014, {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}});
+        folder.properties.push_back({0x0E34, 0x0102, {0xAA, 0xBB, 0xCC, 0xDD}});
+    }
     for (int i = 0; i < count; ++i) {
         folder.messages.push_back(message);
+        if (conversation) {
+            // Microsoft MAPI "Tracking Conversations": 22-byte header, 5 bytes per reply.
+            constexpr size_t lengths[] = {22, 2042, 2047, 2052, 2712, 2712, 22, 3577, 3582};
+            const auto length = i < 9 ? lengths[i] : 22;
+            std::vector<uint8_t> index(length);
+            index[0] = 1;
+            index[1] = 1;
+            index[2] = 0xDB;
+            for (size_t j = 3; j < 22; ++j)
+                index[j] = static_cast<uint8_t>(i + j);
+            for (size_t j = 22; j < length; j += 5) {
+                index[j + 2] = static_cast<uint8_t>(j >> 8);
+                index[j + 3] = static_cast<uint8_t>(j);
+                index[j + 4] = static_cast<uint8_t>(j * 19);
+            }
+            auto& props = folder.messages.back().properties;
+            props.push_back({0x0071, 0x0102, std::move(index)});
+            if (i == 5 || i == 6) {
+                props.push_back({0x007D, 0x001F, text(std::u16string(29628, u'a'))});
+                props.push_back({0x1039, 0x001F, text(std::u16string(24209, u'b'))});
+            }
+        }
+        if (metadata) {
+            auto& item = folder.messages.back();
+            auto& part = item.attachment_objects.front();
+            part.properties.push_back({0x0E20, 3, {1, 0, 0, 0}});
+            if (i == 0 || i == 1) {
+                part.properties[0].value[0] = 5;
+                part.has_payload = false;
+                part.payload.clear();
+                part.has_embedded = true;
+                part.embedded = message;
+                if (i == 0) {
+                    part.embedded.attachment_objects.clear();
+                    part.embedded.attachments.rows.clear();
+                }
+            } else if (i == 2 || i == 3) {
+                part.has_payload = false;
+                part.payload.clear();
+                if (i == 3)
+                    part.properties.push_back({0x3701, 0x0102, {}});
+            } else if (i == 4) {
+                item.attachments.columns.push_back({0x3704001F});
+                item.attachments.rows[0].cells.push_back({0x3704001F, text(u"row.bin")});
+            } else if (i == 5) {
+                item.properties.erase(item.properties.begin() + 2); // missing PR_MESSAGE_SIZE
+            } else if (i == 6) {
+                item.attachments.columns.push_back({0x3707001F});
+                item.attachments.rows[0].cells.push_back({0x3707001F, text(u"different.bin")});
+                part.properties.push_back({0x370E, 0x001F, text(u"application/pdf")});
+                part.properties.push_back({0x7FFE, 0x000B, {1, 0, 0, 0}});
+                item.attachments.columns.push_back({0x370E001F});
+                item.attachments.columns.push_back({0x7FFE000B});
+                item.attachments.rows[0].cells.push_back({0x370E001F, text(u"text/plain")});
+                item.attachments.rows[0].cells.push_back({0x7FFE000B, {0}});
+            } else if (i >= 7 && i < 10) {
+                // Keep the full source subject intact in both the PC and Contents Table.
+                const size_t lengths[] = {1023, 1024, 5000};
+                item.properties[7].value = text(std::u16string(lengths[i - 7], u'x'));
+            }
+        }
         if (varied) {
             auto& item = folder.messages.back();
             item.properties.back().value.resize(20 + 2 * (i % 30));

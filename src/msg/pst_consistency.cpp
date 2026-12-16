@@ -2,6 +2,7 @@
 #include "ost2pst/msg/pst_consistency.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 
 #include "ost2pst/ltp/hn_block.h"
@@ -10,6 +11,7 @@
 #include "ost2pst/ltp/pc.h"
 #include "ost2pst/ltp/prop_type.h"
 #include "ost2pst/ltp/tc.h"
+#include "ost2pst/util/sha256.h"
 
 namespace ost2pst::msg {
 namespace {
@@ -112,8 +114,153 @@ struct Reader {
         return {};
     }
 
+    // [MS-PST] 2.4.4.3-4. Compare the copied properties, including presence.
+    // A variable-length cell and the child PC use different HNID namespaces.
+    Status check_folder(const NodeRef& ref, const TcTable& table, ByteView row,
+                        NodeValueSource& cells) {
+        NodeHeap pc;
+        auto opened = open(ref, pc, kClientSigPc);
+        if (!opened.ok())
+            return opened;
+        std::map<uint32_t, uint32_t> values;
+        BthStats stats;
+        auto read = read_pc(
+            pc.header, pc.profile, *pc.source,
+            [&](const PcRecord& prop) {
+                values.emplace((uint32_t{prop.prop_id} << 16) | prop.prop_type, prop.value_hnid);
+                return true;
+            },
+            stats, failures);
+        if (!read.ok())
+            return read;
+        SubnodeStats sub;
+        NodeValueSource properties(*pc.source, ref.bid_sub, pc.profile, blocks, sub, trees,
+                                   failures);
+        for (const auto& col : table.columns) {
+            if (col.tag != 0x0E300102 && col.tag != 0x0E330014 && col.tag != 0x0E340102 &&
+                col.tag != 0x0E380003 && col.tag != 0x3001001F && col.tag != 0x36020003 &&
+                col.tag != 0x36030003 && col.tag != 0x360A000B && col.tag != 0x3613001F &&
+                col.tag != 0x66350003 && col.tag != 0x66360003)
+                continue;
+            auto cell = tc_column_cell(table, col, row);
+            if (!cell.ok())
+                return cell.error();
+            auto mismatch = [&]() {
+                return make_error(ErrorKind::kBadField, "TC.hierarchy_property",
+                                  row.base() + col.ib_data, ref.nid,
+                                  "property=" + std::to_string(col.tag >> 16));
+            };
+            const auto prop = values.find(col.tag);
+            const bool expect_cell =
+                prop != values.end() && !(col.tag == 0x0E330014 && prop->second == 0);
+            if (cell.value().exists != expect_cell)
+                return mismatch();
+            if (!cell.value().exists)
+                continue;
+            const auto data = cell.value().value;
+            if (col.tag == 0x360A000B) {
+                if (data.size() != 1 || (data.data()[0] != 0) != (prop->second != 0))
+                    return mismatch();
+                continue;
+            }
+            if (col.tag == 0x0E330014) {
+                if (data.size() != 8)
+                    return mismatch();
+                auto b = properties.value(prop->second);
+                if (!b.ok())
+                    return b.error();
+                if (b.value().size() != 8 ||
+                    !std::equal(data.data(), data.data() + 8, b.value().data()))
+                    return mismatch();
+                continue;
+            }
+            if (data.size() != 4)
+                return mismatch();
+            const auto raw = data.u32(0).value();
+            const uint16_t type = static_cast<uint16_t>(col.tag & 0xffff);
+            if ((type != 0x001F && type != 0x0102) || !raw || !prop->second) {
+                if (raw != prop->second)
+                    return mismatch();
+                continue;
+            }
+            auto a = cells.value(raw);
+            if (!a.ok())
+                return a.error();
+            auto b = properties.value(prop->second);
+            if (!b.ok())
+                return b.error();
+            // [MS-PST] 2.4.4.4.1: the parent row mirrors the full folder property.
+            const size_t expected_size = b.value().size();
+            if (a.value().size() != expected_size ||
+                (expected_size &&
+                 !std::equal(a.value().data(), a.value().data() + expected_size,
+                             b.value().data())))
+                return mismatch();
+        }
+        return {};
+    }
+
+    // [MS-PST] 2.4.4.5.1. A conversation index is binary and duplicated in
+    // the contents table. Compare resolved values, never the local HNIDs.
+    Status check_index(const NodeRef& ref, NodeHeap& pc, std::optional<uint32_t> stored,
+                       const TcTable& table, const TcColumn& column, ByteView row,
+                       NodeValueSource& cells, uint64_t table_sub, bool generated) {
+        auto mismatch = [&]() {
+            return make_error(ErrorKind::kBadField, "TC.conversation_index",
+                              row.base() + column.ib_data, ref.nid);
+        };
+        auto cell = tc_column_cell(table, column, row);
+        if (!cell.ok())
+            return cell.error();
+        if (cell.value().exists != stored.has_value())
+            return mismatch();
+        if (!stored)
+            return {};
+        if (cell.value().value.size() != 4)
+            return mismatch();
+        const auto hnid = cell.value().value.u32(0).value();
+        if (!hnid || !*stored)
+            return hnid == *stored ? Status{} : Status{mismatch()};
+        SubnodeStats sub;
+        NodeValueSource properties(*pc.source, ref.bid_sub, pc.profile, blocks, sub, trees,
+                                   failures);
+        util::Sha256 a, b;
+        auto size = properties.stream(*stored, [&](ByteView bytes) { return a.update(bytes); });
+        if (!size.ok())
+            return size.error();
+        auto projected = cells.stream(hnid, [&](ByteView bytes) { return b.update(bytes); });
+        if (!projected.ok())
+            return projected.error();
+        if (size.value() != projected.value() || a.digest() != b.digest())
+            return mismatch();
+#ifdef OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
+        // Check the actual block identity after assembly. Matching bytes alone
+        // did not prevent SCANPST warnings in this size range.
+        if (generated && size.value() >= 2048 && size.value() <= 3580) {
+            if (hid_type(*stored) == kHidTypeHid || hid_type(hnid) == kHidTypeHid)
+                return mismatch();
+            auto object = find_subnode(ref.bid_sub, *stored, blocks, sub, failures);
+            if (!object.ok())
+                return object.error();
+            auto index = find_subnode(table_sub, hnid, blocks, sub, failures);
+            if (!index.ok())
+                return index.error();
+            if (object.value().bid_data != index.value().bid_data)
+                return make_error(ErrorKind::kBadField, "TC.conversation_index_storage",
+                                  row.base() + column.ib_data, ref.nid);
+        }
+#else
+        (void)table_sub;
+        (void)generated;
+#endif
+        return {};
+    }
+
     Status check_message(const NodeRef& ref, std::optional<uint32_t> flags,
-                         std::optional<uint32_t> size, bool has_size_column, uint64_t offset) {
+                         std::optional<uint32_t> size, bool has_size_column, ByteView row,
+                         const TcTable& table, const TcColumn* index, NodeValueSource& cells,
+                         uint64_t table_sub, bool generated) {
+        const auto offset = row.base();
         NodeHeap pc;
         auto opened = open(ref, pc, kClientSigPc);
         if (!opened.ok())
@@ -121,6 +268,7 @@ struct Reader {
         BthStats stats;
         std::optional<uint32_t> stored;
         std::optional<uint32_t> stored_size;
+        std::optional<uint32_t> conversation;
         auto read = read_pc(
             pc.header, pc.profile, *pc.source,
             [&](const PcRecord& prop) {
@@ -128,11 +276,21 @@ struct Reader {
                     stored = prop.value_hnid;
                 if (prop.prop_id == 0x0E08 && prop.prop_type == 3)
                     stored_size = prop.value_hnid;
+                if (prop.prop_id == 0x0071 && prop.prop_type == 0x0102)
+                    conversation = prop.value_hnid;
                 return true;
             },
-            stats, failures, [](uint16_t id) { return id == 0x0E07 || id == 0x0E08; });
+            stats, failures, [](uint16_t id) {
+                return id == 0x0E07 || id == 0x0E08 || id == 0x0071;
+            });
         if (!read.ok())
             return read;
+        if (index) {
+            auto checked = check_index(ref, pc, conversation, table, *index, row, cells,
+                                       table_sub, generated);
+            if (!checked.ok())
+                return checked;
+        }
         if (has_size_column && size != stored_size)
             return make_error(ErrorKind::kBadField, "TC.message_size", offset, ref.nid,
                               "contents row and message disagree");
@@ -164,12 +322,17 @@ struct Reader {
 
 // [MS-PST] 2.3.4.3-4, 2.4.4.5-6. RowIndex is sorted by NID, not by
 // physical slot. Walk the matrix in physical order, discarding each block's tail.
-Status check_table(const LtpReadReport& census, const LtpFolder& folder, bool associated,
+Status check_table(const LtpReadReport& census, const LtpFolder& folder, uint32_t table_type,
                    bool generated, Reader& tables, Reader& messages) {
-    const auto kind = associated ? kNidTypeAssocMessage : kNidTypeNormalMessage;
-    const auto count = associated ? folder.parent_associated : folder.parent_messages;
-    auto ref = census.nodes.sibling(folder.nid, associated ? kNidTypeAssocContentsTable
-                                                           : kNidTypeContentsTable);
+    const bool hierarchy = table_type == kNidTypeHierarchyTable;
+    const bool associated = table_type == kNidTypeAssocContentsTable;
+    const auto kind = hierarchy    ? kNidTypeNormalFolder
+                      : associated ? kNidTypeAssocMessage
+                                   : kNidTypeNormalMessage;
+    const auto count = hierarchy    ? folder.children
+                       : associated ? folder.parent_associated
+                                    : folder.parent_messages;
+    auto ref = census.nodes.sibling(folder.nid, table_type);
     if (!ref.ok() || !ref.value().bid_data) {
         if (count || generated)
             return make_error(ErrorKind::kBadField, "TC.missing", 0, folder.nid);
@@ -195,7 +358,9 @@ Status check_table(const LtpReadReport& census, const LtpFolder& folder, bool as
     auto walked = walk_tc_row_index(
         table, node.profile, *node.source,
         [&](const TcRowId& row) {
-            if (slots.size() >= count || row.row_id <= last || nid_type(row.row_id) != kind)
+            const auto type = nid_type(row.row_id);
+            if (slots.size() >= count || row.row_id <= last ||
+                (type != kind && !(hierarchy && type == kNidTypeSearchFolder)))
                 return false;
             last = row.row_id;
             slots.emplace_back(row.row_index, row.row_id);
@@ -213,20 +378,26 @@ Status check_table(const LtpReadReport& census, const LtpFolder& folder, bool as
     std::sort(slots.begin(), slots.end());
     const TcColumn* flags = nullptr;
     const TcColumn* size = nullptr;
+    const TcColumn* index = nullptr;
     const TcColumn* id = nullptr;
     for (const auto& column : table.columns) {
         if (column.tag == 0x0E070003)
             flags = &column;
         if (column.tag == 0x0E080003)
             size = &column;
+        if (column.tag == 0x00710102 && !associated && !hierarchy)
+            index = &column;
         if (column.tag == 0x67F20003)
             id = &column;
     }
-    if (!id || id->ib_data || id->i_bit || !flags || (!associated && !size))
+    if (!id || id->ib_data || id->i_bit || (!hierarchy && (!flags || (!associated && !size))))
         return make_error(ErrorKind::kBadField, "TC.columns", table.header_offset, folder.nid);
     SubnodeStats sub;
     NodeValueSource values(*node.source, ref.value().bid_sub, node.profile, tables.blocks, sub,
                            tables.trees, tables.failures);
+    // Keep the streamed matrix block live while resolving variable-length row cells.
+    NodeValueSource cells(*node.source, ref.value().bid_sub, node.profile, messages.blocks, sub,
+                          messages.trees, messages.failures);
     uint64_t base = 0, physical = 0;
     size_t next = 0;
     auto matrix = values.stream(table.info.hnid_rows, [&](ByteView bytes) -> Status {
@@ -250,6 +421,16 @@ Status check_table(const LtpReadReport& census, const LtpFolder& folder, bool as
             auto message = census.nodes.node(nid);
             if (!message.ok() || message.value().nid_parent != folder.nid)
                 return make_error(ErrorKind::kBadField, "TC.row_parent", offset, nid);
+            if (hierarchy) {
+                if (nid_type(nid) == kNidTypeNormalFolder) {
+                    auto checked =
+                        messages.check_folder(message.value(), table, row.value(), cells);
+                    if (!checked.ok())
+                        return checked;
+                }
+                ++next;
+                continue;
+            }
             auto f = tc_column_cell(table, *flags, row.value());
             if (!f.ok() || (f.value().exists && f.value().value.size() != 4))
                 return make_error(ErrorKind::kBadField, "TC.message_flags", offset, nid);
@@ -264,8 +445,9 @@ Status check_table(const LtpReadReport& census, const LtpFolder& folder, bool as
                 if (s.value().exists)
                     length = s.value().value.u32(0).value();
             }
-            auto checked =
-                messages.check_message(message.value(), bits, length, size != nullptr, offset);
+            auto checked = messages.check_message(message.value(), bits, length, size != nullptr,
+                                                  row.value(), table, index, cells,
+                                                  ref.value().bid_sub, generated);
             if (!checked.ok())
                 return checked;
             ++next;
@@ -300,9 +482,10 @@ Status verify_pst_consistency(const util::FileReader& file, const ltp::LtpReadRe
     for (const auto& folder : census.folders) {
         if (nid_type(folder.nid) != kNidTypeNormalFolder)
             continue;
-        for (bool associated : {false, true}) {
+        for (auto type :
+             {kNidTypeContentsTable, kNidTypeAssocContentsTable, kNidTypeHierarchyTable}) {
             auto checked =
-                check_table(census, folder, associated, generated, table_reader, message_reader);
+                check_table(census, folder, type, generated, table_reader, message_reader);
             if (!checked.ok())
                 return checked;
         }
@@ -312,29 +495,88 @@ Status verify_pst_consistency(const util::FileReader& file, const ltp::LtpReadRe
     return {};
 }
 
+namespace {
+// The two copies can be independently spooled. Never print either value.
+Status check_projected_value(const SubsetValue& pc, const SubsetValue& cell, uint64_t nid,
+                             uint32_t row_id) {
+    auto mismatch = [&]() {
+        const bool is_name = pc.tag == 0x3704001F || pc.tag == 0x3707001F;
+        return make_error(ErrorKind::kBadField,
+                          is_name ? "attachment.filename" : "attachment.row_metadata", 0, nid,
+                          is_name ? ("property=" + std::to_string(pc.prop_id))
+                                  : ("attachment=" + std::to_string(row_id) +
+                                     " property=" + std::to_string(pc.prop_id)));
+    };
+    if (pc.prop_type == 0x000B) {
+        if (!pc.readable || !cell.readable || cell.bytes.size() != 1)
+            return mismatch();
+        const bool pc_set = std::any_of(pc.bytes.begin(), pc.bytes.end(),
+                                        [](uint8_t b) { return b != 0; });
+        return (cell.bytes[0] != 0) == pc_set ? Status{} : mismatch();
+    }
+    const uint64_t expected_bytes = pc.byte_count();
+    if (pc.absent != cell.absent || pc.readable != cell.readable ||
+        expected_bytes != cell.byte_count())
+        return mismatch();
+    std::array<uint8_t, 4096> left, right;
+    for (uint64_t at = 0; at < expected_bytes;) {
+        const auto n = static_cast<size_t>(std::min<uint64_t>(left.size(), expected_bytes - at));
+        const auto read = [&](const SubsetValue& v, uint8_t* buffer) -> Status {
+            if (v.source)
+                return v.source->read_at(at, buffer, n);
+            std::copy_n(v.bytes.data() + at, n, buffer);
+            return {};
+        };
+        auto a = read(pc, left.data());
+        if (!a.ok())
+            return a;
+        auto b = read(cell, right.data());
+        if (!b.ok())
+            return b;
+        if (!std::equal(left.data(), left.data() + n, right.data()))
+            return mismatch();
+        at += n;
+    }
+    return {};
+}
+} // namespace
+
 Status verify_attachment_metadata(const SubsetMessage& message) {
+    auto has_column = [&](uint32_t tag) {
+        return std::any_of(message.attachment_columns.begin(), message.attachment_columns.end(),
+                           [&](const auto& c) { return c.tag == tag; });
+    };
     for (const auto& part : message.attachments) {
         if (!part.pc_read || part.row_id != part.subnode_nid)
             return make_error(ErrorKind::kBadField, "attachment.row_id", 0, message.nid);
-        uint64_t bytes = 0;
+        uint64_t bytes = part.embedded_read ? part.object_ul_size : 0;
         for (const auto& value : part.values) {
+            if (part.embedded_read && value.prop_id == 0x3701)
+                continue;
             const auto size = ltp::prop_type_is_inline(value.prop_type)
                                   ? ltp::prop_type_info(value.prop_type).fixed_size
                                   : value.byte_count();
             if (size > UINT64_MAX - bytes)
                 return make_error(ErrorKind::kBadField, "attachment.size", 0, message.nid);
             bytes += size;
-            if (value.prop_type != 3 ||
-                (value.prop_id != 0x0E20 && value.prop_id != 0x3705 && value.prop_id != 0x370B))
+            if (value.prop_id == 0x67F2 || value.prop_id == 0x67F3 || value.prop_id == 0x3701)
+                continue;
+            if (!has_column(value.tag))
+                continue;
+            if (value.absent && !ltp::prop_type_is_inline(value.prop_type) &&
+                ltp::prop_type_is_tc_inline(value.prop_type))
                 continue;
             auto cell = std::find_if(part.row_values.begin(), part.row_values.end(),
                                      [&](const auto& v) { return v.tag == value.tag; });
-            if (cell == part.row_values.end() || !cell->readable || cell->bytes != value.bytes)
+            if (cell == part.row_values.end())
                 return make_error(ErrorKind::kBadField, "attachment.row_metadata", 0, message.nid,
                                   "attachment=" + std::to_string(part.row_id) +
                                       " property=" + std::to_string(value.prop_id));
+            auto checked = check_projected_value(value, *cell, message.nid, part.row_id);
+            if (!checked.ok())
+                return checked;
         }
-        if (part.payload_read && !part.object_form && bytes != part.declared_bytes)
+        if ((!part.object_form || part.embedded_read) && bytes != part.declared_bytes)
             return make_error(ErrorKind::kBadField, "attachment.size", 0, message.nid,
                               "attachment=" + std::to_string(part.row_id) +
                                   " measured=" + std::to_string(bytes));

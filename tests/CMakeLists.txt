@@ -86,6 +86,9 @@ add_test(NAME gui_protocol_test COMMAND gui_protocol_test)
 ost2pst_add_unit_test(writer_content_test ost2pst_writer)
 ost2pst_add_unit_test(writer_item_plan_test ost2pst_msg)
 ost2pst_add_unit_test(writer_staged_plan_test ost2pst_writer)
+if(OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
+  target_compile_definitions(writer_staged_plan_test PRIVATE OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
+endif()
 
 # W3: the CLI's own file handling, checked by running the built executable against real files.
 ost2pst_add_unit_test(writer_cli_test ost2pst_writer ost2pst_msg)
