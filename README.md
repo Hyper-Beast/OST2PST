@@ -1,5 +1,7 @@
 # OST2PST
 
+[Official Website](https://ost2pst.kirin.work/) · [Download](https://github.com/Hyper-Beast/OST2PST/releases/latest) · [User Guide](https://ost2pst.kirin.work/how-to-convert/) · [FAQ](https://ost2pst.kirin.work/faq/)
+
 **Permanently free: full OST to PST conversion, with no trial quotas, per-folder message limits or paid unlocks.**
 
 **[Get OST2PST on the Microsoft Store](https://apps.microsoft.com/detail/9PK80SGX7K82)**
@@ -8,7 +10,7 @@ An offline Windows C++20 converter from Outlook **OST to Unicode PST**. It reads
 source directly and builds a new PST, without Outlook, MAPI, a mail account or a network
 connection. Includes `ostinfo` for read-only format diagnostics.
 
-Double-click `OST2PST.exe` to open the wizard, or use the same executable from the command line.
+Double-click `OST2PST.exe` to open the wizard, or use the same executable from the [command line](https://ost2pst.kirin.work/command-line/).
 
 ![OST2PST in English: select or drop an OST file to start the conversion wizard](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/ost2pst-home-en.png)
 
@@ -39,6 +41,7 @@ the final result; an incomplete result includes reports for inspection. Neither 
 separate .NET or VC++ runtime installation. The interface follows Windows (English fallback);
 use **More → Language** to switch. Stop preserves recovery data; use Resume with the same source and destination.
 Close Outlook before copying the OST, or use an immutable copy.
+If you no longer have access to the original account, see [Convert OST to PST without Outlook](https://ost2pst.kirin.work/without-outlook/).
 
 For a new conversion, the wizard checks free space on the destination drive before indexing.
 For a **50 GiB** source it suggests about **112.5 GiB free** for temporary data and the new PST
