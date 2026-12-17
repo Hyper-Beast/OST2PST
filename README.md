@@ -12,7 +12,9 @@ Double-click `OST2PST.exe` to open the wizard, or use the same executable from t
 
 ![OST2PST in English: select or drop an OST file to start the conversion wizard](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/ost2pst-home-en.png)
 
-**Preview, search and export mail with [MailArchive Pro](https://apps.microsoft.com/detail/9NF5LJNFHJBG)**
+**Preview, search and export mail with MailArchive Pro**
+
+[Visit the MailArchive Pro website](https://mailarchivepro.kirin.work/) · [Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG)
 
 Also from the developer, MailArchive Pro opens OST, PST, EML and MSG files offline, with
 mail folders, a message list and an email preview pane. Read formatted messages with inline
