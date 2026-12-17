@@ -112,7 +112,7 @@ unless the new version explicitly supports that predecessor's recovery files (se
 The portable packaging script refuses an existing folder/ZIP. For the Store MSIX, see the
 [Store build instructions on GitHub](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md). See also the [privacy policy](PRIVACY.md).
 
-## Outlook compatibility mode in 1.2.5.0
+## Outlook compatibility mode in 1.2.6.0
 
 **Leave this option off if your converted PST works normally.** Try it only if Outlook has
 trouble opening or browsing a generated PST or SCANPST reports structural errors. Keep the
