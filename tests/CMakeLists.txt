@@ -86,9 +86,6 @@ add_test(NAME gui_protocol_test COMMAND gui_protocol_test)
 ost2pst_add_unit_test(writer_content_test ost2pst_writer)
 ost2pst_add_unit_test(writer_item_plan_test ost2pst_msg)
 ost2pst_add_unit_test(writer_staged_plan_test ost2pst_writer)
-if(OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
-  target_compile_definitions(writer_staged_plan_test PRIVATE OST2PST_EXPERIMENTAL_CONVERSATION_INDEX)
-endif()
 
 # W3: the CLI's own file handling, checked by running the built executable against real files.
 ost2pst_add_unit_test(writer_cli_test ost2pst_writer ost2pst_msg)
@@ -157,6 +154,18 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME pst_consistency_test COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/pst_consistency_test.py"
     "$<TARGET_FILE:ost2pst>" "$<TARGET_FILE:cli_fixture_builder>")
+  add_test(NAME attachment_metadata_test COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/attachment_metadata_test.py"
+    "$<TARGET_FILE:ost2pst>" "$<TARGET_FILE:cli_fixture_builder>" 0)
+  add_test(NAME outlook_compatibility_test COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/attachment_metadata_test.py"
+    "$<TARGET_FILE:ost2pst>" "$<TARGET_FILE:cli_fixture_builder>" 1)
+  if(WIN32 AND OST2PST_BUILD_AUDIT_TOOLS)
+    add_test(NAME pst_row_check_test COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/pst_row_check_test.py"
+      "$<TARGET_FILE:PstRowCheck>" "$<TARGET_FILE:cli_fixture_builder>"
+      "$<TARGET_FILE:ost2pst>")
+  endif()
   add_test(NAME truncation_cli_test
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/truncation_cli_test.py"
       --ost2pst "$<TARGET_FILE:ost2pst>" --ostinfo "$<TARGET_FILE:ostinfo>"

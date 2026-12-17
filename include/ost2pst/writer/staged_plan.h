@@ -32,7 +32,7 @@ struct StagedPlan {
     StagedDetails details;
 };
 
-// Private encoded-plan v1, described in the M6 task's research/staged-plan-format.md.
+// Private encoded-plan v1. Only records with explicitly marked metadata use v2.
 // Validation precedes begin(); successful return means the complete outcome is durable.
 util::Status stage_plan(StagingJournal& journal, const util::Sha256Digest& key,
                         StagedOutcome outcome, const StorePlan& plan, const StagedDetails& details,
@@ -62,6 +62,8 @@ struct StagedAssemblyOptions {
     // After filling the index, new contents remain unshared; existing entries stay usable.
     uint32_t sharing_entries = 524288;
     std::shared_ptr<util::Workspace> workspace;
+    // Limit deduplication to explicitly projected metadata. All payloads stay independent.
+    bool metadata_only = false;
 };
 
 struct StagedAssemblyStats {

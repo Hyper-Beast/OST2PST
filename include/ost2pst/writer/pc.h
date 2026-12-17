@@ -25,6 +25,7 @@ struct PcProperty {
     // subnodes ([MS-PST] 2.3.3.2).
     std::optional<uint32_t> value_hnid;
     util::SharedBytes source;
+    bool compatibility_metadata = false;
 };
 
 // A Property Context as the writer emits it: the heap node, plus the subnodes its records name.

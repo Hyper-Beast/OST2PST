@@ -37,6 +37,10 @@ class FileReader {
     // Windows denies writable opens while this handle lives and refuses a file already
     // open for writing. Unsupported platforms return an explicit refusal.
     static Result<FileReader> open_stable(const std::wstring& path);
+    // Duplicate a synchronous, readable Win32 disk HANDLE for pre-publication verification.
+    // Flush buffered writes first. The caller retains ownership and must suspend all access
+    // until this reader is destroyed: duplicate handles share the current seek position.
+    static Result<FileReader> duplicate_output(void* handle);
     Result<FileIdentity> identity() const;
     // Read-only pages of this exact handle, independent of its current seek position.
     Result<std::shared_ptr<const uint8_t>> map_readonly() const;

@@ -19,6 +19,23 @@ Make fixes and add engine regressions here. Exercise the standalone tests and
 the embedding application's integration tests before updating its submodule pin.
 Viewer and Store code stays in the embedding application.
 
+For an exclusive synchronous Windows publication handle, flush writes and suspend
+all access while a `util::FileReader::duplicate_output` reader lives. It owns its
+read-only duplicate and shares the seek position. Call `msg::verify_generated_pst`
+on that reader with the expected byte count and an index budget. The returned
+census has passed NDB allocation, LTP, block reference and table checks. Reconcile
+items with the application ledger separately. Release the reader before renaming
+the candidate and recheck the source snapshot. Never reopen a candidate by name
+to bypass exclusivity.
+
+Full conversion records an extra manifest option only for the experimental mode.
+That mode uses `StagedAssemblyOptions::metadata_only`. The writer marks eligible
+leaf LTP values at PC and TC construction. Only records containing markers use
+private plan v2, which prefixes each marked leaf's block count with 1000001
+(one above the v1 maximum). Unmarked plans retain v1. Payloads and row matrices
+cannot enter the selective index. A zero sharing budget still disables all sharing.
+This keeps the existing options and unshared repair path available to callers.
+
 ## 1. Goal and current scope
 
 Build a new Unicode PST from an offline OST, using standalone C++20 code with no Outlook,
@@ -237,7 +254,11 @@ Keep opaque method-6 object sizes separate. Project size, method, rendering posi
 short filename and any other matching column present in the Attachment Table schema
 from the object PC (excluding row bookkeeping and `0x3701`, narrowing `PtypBoolean`
 from four PC bytes to one TC byte).
-Preserve a Unicode filename found only in the source row by copying it into the PC.
+Preserve Unicode filenames and MIME types found only in the source row by copying
+them into the PC before measuring it. Keep a present empty cell distinct from
+a missing cell. Retain existing PC property types and never reinterpret String8
+bytes as Unicode. The MIME tag is documented in Microsoft's
+[PidTagAttachMimeTag reference](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagattachmimetag-canonical-property).
 These size calculations are writer policies
 measured with SCANPST 16.0.20625.20206 on synthetic fixtures. They do not establish
 universal size constraints for input OST or PST files.
@@ -274,6 +295,43 @@ the PC subnode's `bidData` without truncating either copy). Preserve the full so
 strings. This observation does not establish a PST length limit or justify truncating
 the originals.
 
+### Attachment consistency and storage experiment
+
+For top-level messages, `--verify` and pre-publication verification walk the
+Attachment Table RowIndex and match each local row ID to an attachment subnode
+(MS-PST 2.4.6.1.3). When their Unicode columns exist, compare short and long
+filenames and MIME types using presence, length and streamed SHA-256. A PC with
+a different string type is left alone. Pre-publication extraction additionally
+checks metadata recursively, including the reverse row-to-PC presence check.
+
+The default writer follows the documented heap placement. The runtime
+`--outlook-compatibility` option uses early LTP subnodes
+for projected Unicode attachment fields 0x3704, 0x3707 and 0x370E from 2048
+through 3580 bytes. This deliberately departs from MS-PST 2.3.3.3 and
+2.3.4.4.2. It is disabled by default.
+The experiment also reuses XBLOCKs for identical ordered physical leaf slots
+of attachment and attachment-table LTP subnodes within a top-level message.
+One stored XBLOCK contributes its child references once. Each SLENTRY adds a
+reference to that root (MS-PST 2.2.2.7.7.3.1). The cache retains up to 256
+roots per message and excludes XXBLOCKs. Pre-publication checks require matching
+data BIDs for these top-level projections of 2048 bytes or more. Missing
+sharing, including cache exhaustion, can therefore stop experimental conversion.
+
+Use a fresh output path. For a Ninja build with audit tools, run the optional
+integration test with an installed SCANPST that writes English logs.
+
+```bat
+python tests\tools\scanpst_attachments.py --build build --scanpst "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE" --messages 3
+```
+
+The script generates synthetic data and scans a disposable copy. It checks
+the first scan before repair and retains evidence in the build directory.
+Three messages test ordinary MIME data. Use `--messages 19 --outlook-compatibility` for
+length boundaries, duplicate attachments and shared prefixes with unequal tails.
+SCANPST 16.0.20625.20232 warned on the default 19-message fixture despite equal
+values. The experimental 19-message output passed its first scan. Synthetic
+results do not establish the cause of an individual customer's warning.
+
 ### Conversation index compatibility experiment
 
 The synthetic `--conversation 9` input exercises PidTagConversationIndex
@@ -288,15 +346,12 @@ mismatches for equal, separately allocated 2052, 2712 and 3577 byte indexes,
 including after repair. A 2047-byte control was clean. A 3582-byte case was
 flagged with independent blocks and clean when the same data block was shared.
 
-`OST2PST_EXPERIMENTAL_CONVERSATION_INDEX=ON` tests a deliberate departure from
-the documented heap placement for 2048–3580 byte conversation indexes. Both
-projections use LTP subnodes so the existing exact-byte comparison can share
-their external block. The cache reserves its last sixteenth for single-block
-LTP values in this range. The budget and reference limit are unchanged.
-Pre-publication checks also require the two data BIDs to match in this range,
-so an exhausted cache can cause verification to stop before publication.
-Use a fresh conversion with a new destination. Keep the option off in shipping
-builds pending compatibility testing in Outlook. Do not truncate either copy.
+The same runtime option changes heap placement for 2048–3580 byte conversation
+indexes. Both projections use LTP subnodes. Only explicitly marked metadata
+enters the bounded exact-byte comparison cache. The reference limit is unchanged.
+Pre-publication checks require matching data BIDs in this range. An exhausted
+cache can therefore stop publication. Use a fresh conversion and a new destination.
+Do not truncate either copy.
 
 With `OST2PST_BUILD_AUDIT_TOOLS=ON`, use `PstRowCheck.exe copy.pst HEX_ROW_ID [HEX_ROW_ID ...]`
 on a closed copy of the PST corresponding to a SCANPST log. The tool reports PC
@@ -304,6 +359,15 @@ property tags, byte lengths, storage form, subnode counts, parent folder metadat
 PC-vs-TC tag/length/value mismatches for normal messages, FAI messages and normal
 folders. It prints selected numeric flags, sizes and counts. It reads the file
 locally without printing mail text, repairing files or contacting a server.
+
+For a SCANPST attachment warning, use
+`PstRowCheck.exe copy.pst --attachment HEX_MESSAGE_NID HEX_ROW_ID`.
+Resolve the row ID within that message only (MS-PST 2.4.6.1.3). This mode
+checks the row ID, counts, template columns and corresponding PC metadata.
+It skips attachment data (0x3701) and reports lengths and comparison outcomes
+without printing values or fingerprints. Exit 0 means the comparison ran.
+Read the differences, missing tags and structural flags separately. Matching
+metadata does not establish that an attachment is valid in Outlook.
 
 An existing committed item plan predating the metadata changes keeps its original
 item bytes on resume. A new output path is needed to regenerate every item.

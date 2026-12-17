@@ -33,7 +33,8 @@ Snapshot ProcessHost::snapshot() {
     return state_;
 }
 void ProcessHost::start(HWND window, uint64_t id, const std::wstring& worker,
-                        const std::wstring& input, const std::wstring& output, bool resume, bool allow_low_space) {
+                        const std::wstring& input, const std::wstring& output, bool resume,
+                        bool allow_low_space, bool outlook_compatibility) {
     if (thread_.joinable())
         thread_.join();
     {
@@ -44,7 +45,8 @@ void ProcessHost::start(HWND window, uint64_t id, const std::wstring& worker,
         window_ = window;
         notification_pending_ = false;
     }
-    thread_ = std::thread(&ProcessHost::run, this, worker, input, output, resume, allow_low_space);
+    thread_ = std::thread(&ProcessHost::run, this, worker, input, output, resume, allow_low_space,
+                          outlook_compatibility);
 }
 void ProcessHost::stop() {
     std::lock_guard lock(mutex_);
@@ -54,7 +56,8 @@ void ProcessHost::stop() {
             state_.stop_observed = true;
     }
 }
-void ProcessHost::run(std::wstring worker, std::wstring input, std::wstring output, bool resume, bool allow_low_space) {
+void ProcessHost::run(std::wstring worker, std::wstring input, std::wstring output, bool resume,
+                      bool allow_low_space, bool outlook_compatibility) {
     Handle out_read, out_write, err_read, err_write, null_input, process, main_thread, job;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     DWORD failure = 0;
@@ -105,8 +108,11 @@ void ProcessHost::run(std::wstring worker, std::wstring input, std::wstring outp
     startup.StartupInfo.hStdInput = null_input.value;
     startup.lpAttributeList = list;
     std::wstring command = quote_argument(worker) + L" --events-json " +
-                           (resume ? L"--resume " : allow_low_space ? L"--allow-low-space " : L"") + quote_argument(input) + L" " +
-                           quote_argument(output);
+                           (outlook_compatibility ? L"--outlook-compatibility " : L"") +
+                           (resume            ? L"--resume "
+                            : allow_low_space ? L"--allow-low-space "
+                                              : L"") +
+                           quote_argument(input) + L" " + quote_argument(output);
     PROCESS_INFORMATION info{};
     const BOOL created =
         updated &&

@@ -142,6 +142,7 @@ struct SubsetOptions {
     // Charged on demand, including conservative construction/copy multipliers. A whole
     // embedded-message tree shares this ceiling; this is neither preallocation nor RSS.
     uint64_t workspace_budget = 512ull * 1024 * 1024;
+    bool outlook_compatibility = false;
 };
 
 struct SubsetReport {

@@ -17,6 +17,7 @@
 #include "ost2pst/writer/pc.h"
 #include "ost2pst/writer/tc.h"
 
+#include "internal/compatibility.h"
 #include "internal/put.h"
 
 namespace ost2pst::writer {
@@ -26,6 +27,7 @@ using util::make_error;
 using util::Result;
 
 namespace {
+using internal::attachment_metadata_tag;
 
 // --- what the writer chooses, not what the spec fixes
 // ---------------------------------------------
@@ -607,6 +609,7 @@ struct Builder {
     std::vector<StoreNode> nodes;
     ContentReport report;
     std::shared_ptr<util::Workspace> workspace;
+    bool outlook_compatibility = false;
     std::shared_ptr<util::SpillBuffer> scratch;
     // HEADER.rgnid counters, seeded exactly as the minimum mailbox left them ([MS-PST] 2.2.2.1).
     uint32_t folder_index = 1027;
@@ -940,7 +943,8 @@ place_node_data(const HeapImage& heap, const std::vector<LocalSubnode>& local_su
             auto slots = builder.append_source(local.source);
             if (!slots.ok())
                 return slots.error();
-            subnodes.push_back(StoreSubnode{local.nid, slots.take(), {}});
+            subnodes.push_back(
+                StoreSubnode{local.nid, slots.take(), {}, local.compatibility_metadata});
             continue;
         }
         Result<std::vector<std::vector<uint8_t>>> chunks = chunk_bytes(local.bytes, row_size);
@@ -949,6 +953,7 @@ place_node_data(const HeapImage& heap, const std::vector<LocalSubnode>& local_su
         }
         StoreSubnode subnode;
         subnode.nid = local.nid;
+        subnode.compatibility_metadata = local.compatibility_metadata;
         std::vector<std::vector<uint8_t>> chunked = chunks.take();
         for (std::vector<uint8_t>& chunk : chunked) {
             subnode.data_blocks.push_back(builder.append_block(std::move(chunk)));
@@ -977,9 +982,19 @@ Result<TableBuild> build_content_table(uint32_t nid, const std::vector<uint32_t>
                                        const TcRowSource* source = nullptr,
                                        int64_t first_slot = -1) {
     LocalNids local_nids; // the table node's own subnode supply ([MS-PST] 2.6.1.2.2)
-    Result<TcNode> table =
-        source != nullptr ? build_table_from(columns(tags), *source, local_nids, builder.workspace)
-                          : build_table(columns(tags), rows, local_nids, builder.workspace);
+    auto specs = columns(tags);
+    if (builder.outlook_compatibility) {
+        const auto type = ltp::nid_type(nid);
+        for (auto& spec : specs) {
+            if (type == ltp::kNidTypeAttachmentTable)
+                spec.compatibility_metadata = attachment_metadata_tag(spec.tag);
+            else if (type == ltp::kNidTypeContentsTable || type == ltp::kNidTypeAssocContentsTable)
+                spec.compatibility_metadata = spec.tag == 0x00710102;
+        }
+    }
+    Result<TcNode> table = source != nullptr
+                               ? build_table_from(specs, *source, local_nids, builder.workspace)
+                               : build_table(specs, rows, local_nids, builder.workspace);
     if (!table.ok()) {
         return table.error();
     }
@@ -1139,23 +1154,28 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                                attach_context);
             }
         }
-        // [MS-PST] 2.4.6.1 and PidTagAttachLongFilename (Microsoft MAPI).
-        // A row may be the only copy of a filename. Preserve it in the object
-        // before measuring size, then use the object as the row authority.
-        for (const uint16_t id : {uint16_t{0x3704}, uint16_t{0x3707}}) {
+        // [MS-PST] 2.4.6.1, Microsoft MAPI PidTagAttachLongFilename and
+        // PidTagAttachMimeTag. Preserve a row-only Unicode value before
+        // measuring the PC. Existing PC properties retain their original type.
+        for (const uint16_t id : {uint16_t{0x3704}, uint16_t{0x3707}, uint16_t{0x370E}}) {
             if (has_property(properties, id))
                 continue;
-            const auto* cell = row_cell(row, id);
-            if (!cell || tag_type(cell->tag) != kTypeUnicode)
+            const uint32_t tag = (uint32_t{id} << 16) | kTypeUnicode;
+            const auto column = std::find(attachment_tags.begin(), attachment_tags.end(), tag);
+            if (column == attachment_tags.end())
                 continue;
-            PcProperty name;
-            name.prop_id = id;
-            name.prop_type = kTypeUnicode;
-            name.value = cell->value;
-            name.source = cell->source;
-            if (name.value.empty() && !name.source)
-                name.value_hnid = 0;
-            properties.push_back(std::move(name));
+            const auto at = static_cast<size_t>(column - attachment_tags.begin());
+            if (output_row.values[at].empty() && !output_row.sources[at] &&
+                !output_row.present_empty[at])
+                continue;
+            PcProperty prop;
+            prop.prop_id = id;
+            prop.prop_type = kTypeUnicode;
+            prop.value = output_row.values[at];
+            prop.source = output_row.sources[at];
+            if (prop.value.empty() && !prop.source)
+                prop.value_hnid = 0;
+            properties.push_back(std::move(prop));
             ++builder.report.values_written;
         }
         if (attachment.has_payload) {
@@ -1297,6 +1317,8 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                 continue; // Optional column. Keep the source schema.
             }
             const auto at = static_cast<size_t>(column - attachment_tags.begin());
+            property.compatibility_metadata =
+                builder.outlook_compatibility && attachment_metadata_tag(tag);
             if (property.source) {
                 output_row.values[at].clear();
                 output_row.present_empty[at] = false;
@@ -1466,6 +1488,10 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         child_bytes += subtree_bytes(child, builder);
     for (const auto& child : attachment_subnodes)
         child_bytes += subtree_bytes(child, builder);
+    if (builder.outlook_compatibility)
+        for (auto& property : properties)
+            property.compatibility_metadata =
+                property.prop_id == 0x0071 && property.prop_type == 0x0102;
     Result<PcNode> pc = build_pc(properties, local_nids, child_bytes);
     if (!pc.ok()) {
         return pc.error();
@@ -2373,7 +2399,8 @@ class CheckedFolderRows final : public TcRowSource {
 } // namespace
 
 Result<ItemPlan> build_item_plan(const ContentMessage& message, uint32_t nid, uint32_t parent_nid,
-                                 uint64_t named_count, std::shared_ptr<util::Workspace> workspace) {
+                                 uint64_t named_count, std::shared_ptr<util::Workspace> workspace,
+                                 bool outlook_compatibility) {
     const auto type = ltp::nid_type(nid);
     if ((type != ltp::kNidTypeNormalMessage && type != ltp::kNidTypeAssocMessage) ||
         ltp::nid_type(parent_nid) != ltp::kNidTypeNormalFolder ||
@@ -2386,6 +2413,7 @@ Result<ItemPlan> build_item_plan(const ContentMessage& message, uint32_t nid, ui
     if (!indices.ok())
         return indices.error();
     Builder builder(workspace);
+    builder.outlook_compatibility = outlook_compatibility;
     builder.blocks.clear();
     auto built = build_message(message, parent_nid, indices.value(), builder, nid);
     if (!built.ok())
@@ -2524,6 +2552,7 @@ Result<ContentPlan> build_folder_plan(const FolderPlanRequest& request, uint64_t
         }
     }
     Builder builder(request.workspace);
+    builder.outlook_compatibility = request.outlook_compatibility;
     builder.blocks.clear();
     const uint64_t index = ltp::nid_index(request.folder.nid);
     auto built = build_folder(

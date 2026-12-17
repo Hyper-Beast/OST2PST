@@ -14,6 +14,7 @@ struct LocalSubnode {
     uint32_t nid = 0;
     std::vector<uint8_t> bytes;
     util::SharedBytes source;
+    bool compatibility_metadata = false;
 };
 
 // A node's own supply of subnode NIDs. [MS-PST] 2.6.1.2.2 says "NIDs for subnodes are internal and

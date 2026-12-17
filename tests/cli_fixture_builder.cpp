@@ -33,9 +33,9 @@ int wmain(int argc, wchar_t** argv) {
     const bool long_folder = argc == 4 && std::wstring(argv[2]) == L"--long-folder";
     const bool metadata = long_folder || (argc == 4 && std::wstring(argv[2]) == L"--metadata");
     const bool conversation = argc == 4 && std::wstring(argv[2]) == L"--conversation";
-    const bool complete =
-        argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt || varied || metadata ||
-                      conversation);
+    const bool attachment_metadata = argc == 4 && std::wstring(argv[2]) == L"--attachment-metadata";
+    const bool complete = argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt ||
+                                        varied || metadata || conversation || attachment_metadata);
     if (argc == 4 && !complete)
         return 1;
     const int count = complete ? _wtoi(argv[3]) : 1;
@@ -100,6 +100,39 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (int i = 0; i < count; ++i) {
         folder.messages.push_back(message);
+        if (attachment_metadata) {
+            auto& item = folder.messages.back();
+            auto& part = item.attachment_objects.front();
+            auto& row = item.attachments.rows.front();
+            if (i < 3) {
+                item.attachments.columns.push_back({0x370E001F});
+                if (i == 0)
+                    row.cells.push_back({0x370E001F, text(u"application/pdf")});
+                if (i == 1) {
+                    part.properties.push_back({0x370E, 0x001F, text(u"image/png")});
+                    row.cells.push_back({0x370E001F, text(u"stale")});
+                }
+                if (i == 2)
+                    row.cells.push_back({0x370E001F, {}, true});
+            } else if (i == 18) {
+                // Same first data block, then a different tail. The last
+                // attachment repeats the first projection in the same message.
+                item.attachments.columns.push_back({0x3707001F});
+                part.properties[1].value = text(std::u16string(5000, u'X'));
+                auto alternate = part;
+                alternate.properties[1].value[9998] = 'Y';
+                auto repeat = part;
+                item.attachment_objects.push_back(std::move(alternate));
+                item.attachment_objects.push_back(std::move(repeat));
+                item.attachments.rows.resize(3);
+            } else {
+                constexpr size_t lengths[] = {1023, 1024, 1790, 1791, 5000};
+                const size_t n = lengths[(i - 3) % 5];
+                const uint16_t id = i < 8 ? 0x3707 : i < 13 ? 0x3704 : 0x370E;
+                item.attachments.columns.push_back({(uint32_t{id} << 16) | 0x001F});
+                part.properties[1] = {id, 0x001F, text(std::u16string(n, char16_t(u'A' + i % 26)))};
+            }
+        }
         if (conversation) {
             // Microsoft MAPI "Tracking Conversations": 22-byte header, 5 bytes per reply.
             constexpr size_t lengths[] = {22, 2042, 2047, 2052, 2712, 2712, 22, 3577, 3582};

@@ -48,6 +48,7 @@ struct StoreSubnode {
     uint32_t nid = 0;
     std::vector<uint64_t> data_blocks;
     std::vector<StoreSubnode> subnodes;
+    bool compatibility_metadata = false; // projected LTP value, never a body or attachment payload
 };
 
 // One NBT node ([MS-PST] 2.2.2.7.7.4 NBTENTRY). data_blocks names the block or blocks the bidData

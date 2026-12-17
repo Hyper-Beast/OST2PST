@@ -11,6 +11,7 @@
 #include "ost2pst/ltp/pc.h"
 #include "ost2pst/ltp/prop_type.h"
 #include "ost2pst/ltp/tc.h"
+#include "ost2pst/ndb/probe.h"
 #include "ost2pst/util/sha256.h"
 
 namespace ost2pst::msg {
@@ -101,10 +102,12 @@ Status check_references(const LtpReadReport& census, BlockSource& blocks) {
 
 struct Reader {
     BlockSource& blocks;
+    BlockSource& attachment_rows;
     ndb::FailureLog& failures;
     LtpHeapCounters heap;
     DataTreeCounters trees;
     std::map<std::string, uint64_t> errors;
+    bool outlook_compatibility = false;
 
     Status open(const NodeRef& ref, NodeHeap& node, uint8_t signature) {
         if (open_node(blocks, ndb::FileProfile::kPst, ref.nid, ref.bid_data, node, heap, trees,
@@ -200,12 +203,18 @@ struct Reader {
         return {};
     }
 
-    // [MS-PST] 2.4.4.5.1. A conversation index is binary and duplicated in
-    // the contents table. Compare resolved values, never the local HNIDs.
-    Status check_index(const NodeRef& ref, NodeHeap& pc, std::optional<uint32_t> stored,
-                       const TcTable& table, const TcColumn& column, ByteView row,
-                       NodeValueSource& cells, uint64_t table_sub, bool generated) {
+    // [MS-PST] 2.4.4.5.1 and 2.4.6.1. Resolve variable-length projections
+    // independently in both nodes, without retaining their entire values.
+    Status check_projection(const NodeRef& ref, NodeHeap& pc, std::optional<uint32_t> stored,
+                            const TcTable& table, const TcColumn& column, ByteView row,
+                            NodeValueSource& cells, uint64_t table_sub, bool generated) {
+        const bool attachment = nid_type(ref.nid) == kNidTypeAttachment;
         auto mismatch = [&]() {
+            if (attachment)
+                return make_error(ErrorKind::kBadField, "attachment.row_metadata",
+                                  row.base() + column.ib_data, ref.nid_parent,
+                                  "attachment=" + std::to_string(ref.nid) +
+                                      " property=" + std::to_string(column.tag >> 16));
             return make_error(ErrorKind::kBadField, "TC.conversation_index",
                               row.base() + column.ib_data, ref.nid);
         };
@@ -233,10 +242,10 @@ struct Reader {
             return projected.error();
         if (size.value() != projected.value() || a.digest() != b.digest())
             return mismatch();
-#ifdef OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
-        // Check the actual block identity after assembly. Matching bytes alone
-        // did not prevent SCANPST warnings in this size range.
-        if (generated && size.value() >= 2048 && size.value() <= 3580) {
+        // Check the actual block identity after assembly. Equal bytes in
+        // separate heaps or under different XBLOCKs still triggered SCANPST.
+        if (generated && outlook_compatibility && size.value() >= 2048 &&
+            (attachment || size.value() <= 3580)) {
             if (hid_type(*stored) == kHidTypeHid || hid_type(hnid) == kHidTypeHid)
                 return mismatch();
             auto object = find_subnode(ref.bid_sub, *stored, blocks, sub, failures);
@@ -245,15 +254,131 @@ struct Reader {
             auto index = find_subnode(table_sub, hnid, blocks, sub, failures);
             if (!index.ok())
                 return index.error();
-            if (object.value().bid_data != index.value().bid_data)
+            if (object.value().bid_data != index.value().bid_data) {
+                if (attachment)
+                    return make_error(ErrorKind::kBadField, "attachment.metadata_storage",
+                                      row.base() + column.ib_data, ref.nid_parent,
+                                      "attachment=" + std::to_string(ref.nid) +
+                                          " property=" + std::to_string(column.tag >> 16));
                 return make_error(ErrorKind::kBadField, "TC.conversation_index_storage",
                                   row.base() + column.ib_data, ref.nid);
+            }
         }
-#else
-        (void)table_sub;
-        (void)generated;
-#endif
         return {};
+    }
+
+    // [MS-PST] 2.4.6.1.3. The RowIndex names attachment subnodes local to
+    // this message. Read only the selected metadata, never the payload.
+    Status check_attachments(const NodeRef& parent, const std::vector<SubnodeRef>& children,
+                             bool generated) {
+        NodeRef table_ref;
+        std::map<uint32_t, NodeRef> objects;
+        auto bad = [&](uint64_t at) {
+            return make_error(ErrorKind::kBadField, "attachment.row_id", at, parent.nid);
+        };
+        for (const auto& child : children) {
+            const auto id = static_cast<uint32_t>(subnode_nid_key(child.nid));
+            NodeRef ref{id, child.bid_data, child.bid_sub, static_cast<uint32_t>(parent.nid)};
+            if (nid_type(id) == kNidTypeAttachmentTable) {
+                if (table_ref.nid)
+                    return bad(child.entry_offset);
+                table_ref = ref;
+            } else if (nid_type(id) == kNidTypeAttachment && !objects.emplace(id, ref).second) {
+                return bad(child.entry_offset);
+            }
+        }
+        if (!table_ref.nid)
+            return objects.empty() ? Status{} : Status{bad(0)};
+        NodeHeap node;
+        auto opened = open(table_ref, node, kClientSigTc);
+        if (!opened.ok())
+            return opened;
+        auto decoded = read_tc(node.header, *node.source);
+        if (!decoded.ok())
+            return decoded.error();
+        const auto& table = decoded.value();
+        std::map<uint32_t, uint32_t> slots;
+        BthStats stats;
+        auto walked = walk_tc_row_index(
+            table, node.profile, *node.source,
+            [&](const TcRowId& r) {
+                return objects.contains(r.row_id) && slots.size() < objects.size() &&
+                       slots.emplace(r.row_index, r.row_id).second;
+            },
+            stats, failures);
+        if (!walked.ok())
+            return walked;
+        if (stats.skipped_records || stats.stopped_early || stats.trailing_bytes ||
+            slots.size() != objects.size())
+            return bad(table.header_offset);
+        if (slots.empty())
+            return {};
+        const auto width = tc_row_size(table.info);
+        const auto capacity = tc_rows_per_block(ndb::block_max_size(node.profile), width,
+                                                ndb::block_trailer_size(node.profile));
+        if (!capacity || !table.info.hnid_rows)
+            return bad(table.header_offset);
+        SubnodeStats sub;
+        NodeValueSource matrix(*node.source, table_ref.bid_sub, node.profile, attachment_rows, sub,
+                               trees, failures);
+        NodeValueSource cells(*node.source, table_ref.bid_sub, node.profile, blocks, sub, trees,
+                              failures);
+        uint64_t base = 0;
+        auto next = slots.begin();
+        auto result = matrix.stream(table.info.hnid_rows, [&](ByteView bytes) -> Status {
+            while (next != slots.end() && next->first < base + capacity) {
+                const auto [slot, id] = *next++;
+                auto row = bytes.sub((slot - base) * width, width);
+                auto object = objects.find(id);
+                if (!row.ok() || object == objects.end())
+                    return bad(bytes.base());
+                NodeHeap pc;
+                auto status = open(object->second, pc, kClientSigPc);
+                if (!status.ok())
+                    return status;
+                std::map<uint16_t, PcRecord> props;
+                BthStats pc_stats;
+                status = read_pc(
+                    pc.header, pc.profile, *pc.source,
+                    [&](const PcRecord& p) { return props.emplace(p.prop_id, p).second; }, pc_stats,
+                    failures,
+                    [](uint16_t key) { return key == 0x3704 || key == 0x3707 || key == 0x370E; });
+                if (!status.ok())
+                    return status;
+                if (pc_stats.skipped_records || pc_stats.stopped_early || pc_stats.trailing_bytes)
+                    return bad(row.value().base());
+                bool row_id = false;
+                for (const auto& col : table.columns) {
+                    if (col.tag == 0x67F20003) {
+                        auto cell = tc_column_cell(table, col, row.value());
+                        row_id = cell.ok() && cell.value().exists &&
+                                 cell.value().value.size() == 4 &&
+                                 cell.value().value.u32(0).value() == id;
+                    }
+                    if (col.tag != 0x3704001F && col.tag != 0x3707001F && col.tag != 0x370E001F)
+                        continue;
+                    auto prop = props.find(static_cast<uint16_t>(col.tag >> 16));
+                    std::optional<uint32_t> stored;
+                    if (prop != props.end()) {
+                        if (prop->second.prop_type != 0x001F)
+                            continue; // Do not reinterpret String8 as UTF-16.
+                        stored = prop->second.value_hnid;
+                    }
+                    status = check_projection(object->second, pc, stored, table, col, row.value(),
+                                              cells, table_ref.bid_sub, generated);
+                    if (!status.ok())
+                        return status;
+                }
+                if (!row_id)
+                    return bad(row.value().base());
+                objects.erase(object);
+            }
+            base += capacity;
+            return {};
+        });
+        if (!result.ok())
+            return result.error();
+        return objects.empty() ? Status{} : Status{bad(table.header_offset)};
     }
 
     Status check_message(const NodeRef& ref, std::optional<uint32_t> flags,
@@ -286,8 +411,8 @@ struct Reader {
         if (!read.ok())
             return read;
         if (index) {
-            auto checked = check_index(ref, pc, conversation, table, *index, row, cells,
-                                       table_sub, generated);
+            auto checked = check_projection(ref, pc, conversation, table, *index, row, cells,
+                                            table_sub, generated);
             if (!checked.ok())
                 return checked;
         }
@@ -297,9 +422,7 @@ struct Reader {
         if (flags != stored)
             return make_error(ErrorKind::kBadField, "TC.message_flags", offset, ref.nid,
                               "contents row and message disagree");
-        if (!stored)
-            return {}; // Missing source flags are recorded by the conversion ledger.
-        if (((*stored & 0x40) != 0) != (nid_type(ref.nid) == kNidTypeAssocMessage))
+        if (stored && ((*stored & 0x40) != 0) != (nid_type(ref.nid) == kNidTypeAssocMessage))
             return make_error(ErrorKind::kBadField, "PC.mfAssociated", offset, ref.nid,
                               "message flags disagree with NID type");
         bool attached = false;
@@ -310,10 +433,18 @@ struct Reader {
                 return children.error();
             if (sub.stopped_early)
                 return make_error(ErrorKind::kBadField, "PST.subnodes", offset, ref.nid);
-            for (const auto& child : children.value())
+            bool has_table = false;
+            for (const auto& child : children.value()) {
                 attached |= nid_type(child.nid) == kNidTypeAttachment;
+                has_table |= nid_type(child.nid) == kNidTypeAttachmentTable;
+            }
+            if (attached || has_table) {
+                auto checked = check_attachments(ref, children.value(), generated);
+                if (!checked.ok())
+                    return checked;
+            }
         }
-        if (attached != ((*stored & 0x10) != 0))
+        if (stored && attached != ((*stored & 0x10) != 0))
             return make_error(ErrorKind::kBadField, "PC.mfHasAttach", offset, ref.nid,
                               "attachment objects and message flags disagree");
         return {};
@@ -464,7 +595,7 @@ Status check_table(const LtpReadReport& census, const LtpFolder& folder, uint32_
 } // namespace
 
 Status verify_pst_consistency(const util::FileReader& file, const ltp::LtpReadReport& census,
-                              bool generated) {
+                              bool generated, bool outlook_compatibility) {
     using namespace ltp;
     if (census.profile != ndb::FileProfile::kPst)
         return make_error(ErrorKind::kBadField, "PST.profile", 0);
@@ -477,8 +608,9 @@ Status verify_pst_consistency(const util::FileReader& file, const ltp::LtpReadRe
     auto refs = check_references(census, tables);
     if (!refs.ok())
         return refs;
-    Reader table_reader{tables, failures, {}, {}, {}};
-    Reader message_reader{messages, failures, {}, {}, {}};
+    FileBlockSource attachment_rows(file, census.profile, census.bbt_index, counters, failures);
+    Reader table_reader{tables, attachment_rows, failures, {}, {}, {}};
+    Reader message_reader{messages, attachment_rows, failures, {}, {}, {}, outlook_compatibility};
     for (const auto& folder : census.folders) {
         if (nid_type(folder.nid) != kNidTypeNormalFolder)
             continue;
@@ -541,6 +673,41 @@ Status check_projected_value(const SubsetValue& pc, const SubsetValue& cell, uin
 }
 } // namespace
 
+util::Result<ltp::LtpReadReport> verify_generated_pst(const util::FileReader& file,
+                                                      uint64_t expected_size, uint64_t index_budget,
+                                                      bool outlook_compatibility) {
+    if (file.size() != expected_size)
+        return make_error(ErrorKind::kBadField, "size", 0, file.size(), "candidate length changed");
+    {
+        ndb::ProbeOptions options;
+        options.workspace_budget = index_budget;
+        options.verify_pst_allocation = true;
+        options.generated_pst = true;
+        auto probe = ndb::probe_file(file, options);
+        if (!probe.ok())
+            return probe.error();
+        if (!probe.value().clean && !probe.value().failures.empty()) {
+            const auto& first = probe.value().failures.front();
+            return make_error(ErrorKind::kBadField, first.field, first.offset, first.value,
+                              first.detail);
+        }
+        if (probe.value().refusal || !probe.value().clean)
+            return make_error(ErrorKind::kBadField, "ndb", 0, probe.value().failure_total);
+    }
+    ltp::LtpReadOptions options;
+    options.index_workspace_budget = index_budget;
+    options.scan_blocks = false; // NDB already checked the blocks above.
+    auto read = ltp::read_ltp(file, options);
+    if (!read.ok())
+        return read.error();
+    if (read.value().refusal || !read.value().clean)
+        return make_error(ErrorKind::kBadField, "ltp", 0, read.value().failure_total);
+    auto consistent = verify_pst_consistency(file, read.value(), true, outlook_compatibility);
+    if (!consistent.ok())
+        return consistent.error();
+    return read.take();
+}
+
 Status verify_attachment_metadata(const SubsetMessage& message) {
     auto has_column = [&](uint32_t tag) {
         return std::any_of(message.attachment_columns.begin(), message.attachment_columns.end(),
@@ -549,6 +716,16 @@ Status verify_attachment_metadata(const SubsetMessage& message) {
     for (const auto& part : message.attachments) {
         if (!part.pc_read || part.row_id != part.subnode_nid)
             return make_error(ErrorKind::kBadField, "attachment.row_id", 0, message.nid);
+        // Checking only from PC to row misses metadata present solely in the row.
+        for (const auto& cell : part.row_values) {
+            if (cell.tag != 0x3704001F && cell.tag != 0x3707001F && cell.tag != 0x370E001F)
+                continue;
+            if (std::none_of(part.values.begin(), part.values.end(),
+                             [&](const auto& v) { return v.prop_id == cell.prop_id; }))
+                return make_error(ErrorKind::kBadField, "attachment.row_metadata", 0, message.nid,
+                                  "attachment=" + std::to_string(part.row_id) +
+                                      " property=" + std::to_string(cell.prop_id));
+        }
         uint64_t bytes = part.embedded_read ? part.object_ul_size : 0;
         for (const auto& value : part.values) {
             if (part.embedded_read && value.prop_id == 0x3701)

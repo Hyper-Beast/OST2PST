@@ -240,6 +240,7 @@ void Wizard::fonts() {
     if (heading_)
         SendMessageW(heading_, WM_SETFONT, reinterpret_cast<WPARAM>(title_font_), FALSE);
     SendMessageW(mailarchive_pro_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
+    SendMessageW(compatibility_hint_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     for (auto h : stat_labels_)
         if (h)
             SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
@@ -262,6 +263,8 @@ void Wizard::build_controls() {
     SendMessageW(path_, EM_SETLIMITTEXT, 32760, 0);
     location_ = control(L"STATIC", L"", SS_PATHELLIPSIS);
     note_ = control(L"STATIC", L"", SS_LEFT);
+    compatibility_ = control(L"BUTTON", L"", WS_TABSTOP | BS_CHECKBOX, kCompatibility);
+    compatibility_hint_ = control(L"STATIC", L"", SS_LEFT);
     phase_ = control(L"STATIC", L"", SS_LEFT);
     progress_ = control(PROGRESS_CLASSW, L"", PBS_SMOOTH);
     SendMessageW(progress_, PBM_SETRANGE32, 0, 1000);
@@ -321,12 +324,16 @@ void Wizard::layout() {
         SendMessageW(path_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                      MAKELPARAM(px(8), px(8)));
     } else {
-        place(label_, left, y(130), content, 24);
-        place(path_, left, y(164), content - browse_width - 12, 40);
-        place(browse_, right - browse_width, y(164), browse_width, 40);
-        place(note_, left, y(226), content, 76);
+        const int path_y = y(108) + 26;
+        const int check_y = path_y + (compact ? 42 : 54);
+        place(label_, left, y(108), content, 24);
+        place(path_, left, path_y, content - browse_width - 12, compact ? 34 : 40);
+        place(browse_, right - browse_width, path_y, browse_width, compact ? 34 : 40);
+        place(compatibility_, left, check_y, content, 24);
+        place(compatibility_hint_, left + 20, check_y + 26, content - 20, 40);
+        place(note_, left, check_y + 68, content, std::max(1, promo_y - check_y - 70));
     }
-    place(location_, left, y(compact ? 91 : 84), content, 24);
+    place(location_, left, y(step_ == 1 ? 76 : compact ? 91 : 84), content, 24);
     if (step_ == 3)
         place(note_, left, y(241), content, complete ? 28 : compact ? 56 : 72);
     place(phase_, left, y(97), content, 28);
@@ -399,6 +406,12 @@ void Wizard::page(bool focus) {
     show(label_, step_ < 2);
     show(location_, step_ == 1 || step_ == 3);
     show(back_, step_ == 1);
+    show(compatibility_, step_ == 1);
+    show(compatibility_hint_, step_ == 1);
+    caption(compatibility_, strings_.get(Text::compatibility));
+    caption(compatibility_hint_, strings_.get(Text::compat_hint));
+    SendMessageW(compatibility_, BM_SETCHECK, outlook_compatibility_ ? BST_CHECKED : BST_UNCHECKED,
+                 0);
     show(primary_, true);
     show(close_, true);
     show(phase_, step_ == 2);
@@ -448,6 +461,25 @@ void Wizard::page(bool focus) {
         SetFocus(step_ == 0   ? (source_.empty() ? browse_ : primary_)
                  : step_ == 1 ? path_
                               : primary_);
+}
+bool Wizard::confirm_compatibility() {
+    const auto title = strings_.get(Text::compat_title);
+    const auto warning = strings_.get(Text::compat_warning);
+    const auto off = strings_.get(Text::keep_off), on = strings_.get(Text::enable_compat);
+    const TASKDIALOG_BUTTON buttons[] = {{IDCANCEL, off.c_str()}, {IDYES, on.c_str()}};
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize = sizeof(dialog);
+    dialog.hwndParent = window_;
+    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    dialog.pszWindowTitle = L"OST2PST";
+    dialog.pszMainIcon = TD_WARNING_ICON;
+    dialog.pszMainInstruction = title.c_str();
+    dialog.pszContent = warning.c_str();
+    dialog.cButtons = static_cast<UINT>(std::size(buttons));
+    dialog.pButtons = buttons;
+    dialog.nDefaultButton = IDCANCEL;
+    int choice = IDCANCEL;
+    return SUCCEEDED(TaskDialogIndirect(&dialog, &choice, nullptr, nullptr)) && choice == IDYES;
 }
 void Wizard::show_more() {
     HMENU menu = CreatePopupMenu(), languages = CreatePopupMenu();
@@ -628,7 +660,8 @@ void Wizard::start(bool resume) {
         caption(h, L"0");
     render_progress(false);
     SetTimer(window_, 1, 1000, nullptr);
-    host_.start(window_, run_id_, worker_path(), source_, output_, resume, allow_low_space);
+    host_.start(window_, run_id_, worker_path(), source_, output_, resume, allow_low_space,
+                outlook_compatibility_);
 }
 void Wizard::updated() {
     auto s = host_.snapshot();
@@ -735,10 +768,15 @@ void Wizard::command(int id) {
         open_path(kGithubUrl, Text::open_link_error);
     else if (id >= kFirstLanguage && id < kFirstLanguage + static_cast<int>(std::size(kCatalogs)))
         change_language(static_cast<size_t>(id - kFirstLanguage));
-    else if (id == kBrowse && step_ < 2)
+    else if (id == kCompatibility && step_ == 1 && !running_) {
+        outlook_compatibility_ = !outlook_compatibility_ && confirm_compatibility();
+        SendMessageW(compatibility_, BM_SETCHECK,
+                     outlook_compatibility_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    } else if (id == kBrowse && step_ < 2)
         browse();
     else if (id == kBack && step_ == 1) {
         output_ = text(path_);
+        outlook_compatibility_ = false;
         step_ = 0;
         page();
     } else if (id == kPrimary) {
@@ -769,6 +807,7 @@ void Wizard::command(int id) {
         } else if (step_ == 3) {
             source_.clear();
             output_.clear();
+            outlook_compatibility_ = false;
             picked_path_.clear();
             picked_size_.clear();
             step_ = 0;
@@ -1147,6 +1186,7 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         break;
+    case WM_CTLCOLORBTN:
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wp);
         const HWND child = reinterpret_cast<HWND>(lp);

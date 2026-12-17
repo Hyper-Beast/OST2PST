@@ -6,6 +6,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <fcntl.h>
 #include <io.h>
 #include <share.h>
 #include <windows.h>
@@ -99,6 +100,34 @@ void FileReader::close() {
 
 Result<FileReader> FileReader::open(const std::wstring& path) {
     return open_impl(path, false);
+}
+
+Result<FileReader> FileReader::duplicate_output(void* handle) {
+#ifdef _WIN32
+    LARGE_INTEGER size{};
+    if (!handle || handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK ||
+        !GetFileSizeEx(handle, &size) || size.QuadPart < 0)
+        return make_error(ErrorKind::kIo, "FileReader.output_size", 0);
+    HANDLE copy = nullptr;
+    auto process = GetCurrentProcess();
+    if (!DuplicateHandle(process, handle, process, &copy, GENERIC_READ, FALSE, 0))
+        return make_error(ErrorKind::kIo, "FileReader.duplicate", 0, GetLastError());
+    const int fd =
+        _open_osfhandle(reinterpret_cast<intptr_t>(copy), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd == -1) {
+        CloseHandle(copy);
+        return make_error(ErrorKind::kIo, "FileReader.descriptor", 0);
+    }
+    auto* stream = _fdopen(fd, "rb");
+    if (!stream) {
+        _close(fd);
+        return make_error(ErrorKind::kIo, "FileReader.stream", 0);
+    }
+    return FileReader(stream, static_cast<uint64_t>(size.QuadPart), {});
+#else
+    (void)handle;
+    return make_error(ErrorKind::kUnsupported, "FileReader.duplicate", 0);
+#endif
 }
 
 Result<FileReader> FileReader::open_stable(const std::wstring& path) {

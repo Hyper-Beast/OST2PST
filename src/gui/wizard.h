@@ -19,6 +19,7 @@ enum ControlId {
     kMore,
     kGithub,
     kMailArchivePro,
+    kCompatibility,
     kFirstLanguage = 1000
 };
 class Wizard {
@@ -38,6 +39,8 @@ class Wizard {
          resume_ = nullptr, heading_ = nullptr, label_ = nullptr, note_ = nullptr, phase_ = nullptr,
          progress_ = nullptr, processed_ = nullptr, elapsed_ = nullptr, location_ = nullptr,
          more_ = nullptr, mailarchive_pro_ = nullptr, intro_ = nullptr;
+    HWND compatibility_ = nullptr, compatibility_hint_ = nullptr;
+    bool outlook_compatibility_ = false;
     HWND stat_labels_[3]{}, stat_values_[3]{};
     HFONT body_font_ = nullptr, title_font_ = nullptr, small_font_ = nullptr, value_font_ = nullptr,
           emphasis_font_ = nullptr;
@@ -66,6 +69,7 @@ class Wizard {
     void render_state();
     void render_progress(bool items, int position = 0);
     void show_more();
+    bool confirm_compatibility();
     void change_language(size_t index);
     void paint();
     void draw_button(const DRAWITEMSTRUCT& item);

@@ -32,6 +32,7 @@ struct PropInfo {
     bool bool_set = false;
     bool has_u32 = false;
     uint32_t u32 = 0;
+    uint32_t hnid = 0;
 };
 
 constexpr uint64_t kFnvOffset = 14695981039346656037ull;
@@ -56,7 +57,7 @@ bool is_projected_contents_prop(uint16_t id) {
 }
 
 bool read_pc_props(FileBlockSource& blocks, const LtpReadReport& census, uint32_t id,
-                   const NodeRef& ref, std::vector<PropInfo>& out) {
+                   const NodeRef& ref, std::vector<PropInfo>& out, bool attachment = false) {
     NodeHeap pc;
     LtpHeapCounters heaps;
     DataTreeCounters trees;
@@ -79,6 +80,11 @@ bool read_pc_props(FileBlockSource& blocks, const LtpReadReport& census, uint32_
             info.absent = p.value_absent;
             info.hash = kFnvOffset;
             info.all_zero = true;
+            // [MS-PST] 2.4.6.2.2. The table describes the attachment, not its payload.
+            if (attachment && p.prop_id == 0x3701) {
+                out.push_back(info);
+                return true;
+            }
             if (p.value_inline) {
                 const auto width = prop_type_info(p.prop_type).fixed_size;
                 info.bytes = width;
@@ -94,6 +100,7 @@ bool read_pc_props(FileBlockSource& blocks, const LtpReadReport& census, uint32_
                     info.u32 = p.value_hnid;
                 }
             } else if (p.value_hnid) {
+                info.hnid = p.value_hnid;
                 info.in_subnode = hid_type(p.value_hnid) != kHidTypeHid;
                 auto bytes = values.stream(p.value_hnid, [&](util::ByteView chunk) -> util::Status {
                     hash_bytes(info.hash, chunk, info.all_zero);
@@ -301,7 +308,191 @@ void print_folder_siblings(const LtpReadReport& census, uint32_t folder_nid) {
     std::puts("");
 }
 
-int inspect(const std::wstring& path, const std::vector<uint32_t>& ids) {
+// [MS-PST] 2.4.6.1.3: the attachment row ID is a local NID under the message.
+// Read the requested row separately so cell lookups cannot invalidate matrix bytes.
+bool inspect_attachment(const util::FileReader& file, const LtpReadReport& census, uint32_t message,
+                        uint32_t row_id) {
+    ndb::BlockReadCounters counters;
+    ndb::FailureLog failures;
+    FileBlockSource blocks(file, census.profile, census.bbt_index, counters, failures);
+    auto parent = census.nodes.node(message);
+    if (!parent.ok() ||
+        (nid_type(message) != kNidTypeNormalMessage && nid_type(message) != kNidTypeAssocMessage) ||
+        !parent.value().bid_sub)
+        return false;
+    SubnodeStats sub;
+    auto children = walk_subnode_entries(parent.value().bid_sub, blocks, sub, failures);
+    if (!children.ok())
+        return false;
+    NodeRef object, table_ref;
+    size_t objects = 0, tables = 0, matches = 0;
+    for (const auto& child : children.value()) {
+        const auto id = static_cast<uint32_t>(subnode_nid_key(child.nid));
+        if (nid_type(id) == kNidTypeAttachmentTable) {
+            ++tables;
+            table_ref = {id, child.bid_data, child.bid_sub, message};
+        } else if (nid_type(id) == kNidTypeAttachment) {
+            ++objects;
+            if (id == row_id) {
+                ++matches;
+                object = {id, child.bid_data, child.bid_sub, message};
+            }
+        }
+    }
+    std::printf("attachment message=%X requested=%X tables=%zu objects=%zu matches=%zu\n", message,
+                row_id, tables, objects, matches);
+    if (tables != 1 || matches != 1)
+        return false;
+    std::vector<PropInfo> props;
+    if (!read_pc_props(blocks, census, row_id, object, props, true))
+        return false;
+    const char* payload = "missing";
+    std::map<uint16_t, const PropInfo*> pc;
+    for (const auto& p : props) {
+        if (!pc.emplace(p.prop_id, &p).second)
+            return false;
+        if (p.prop_id == 0x3701)
+            payload = p.absent                ? "empty"
+                      : p.prop_type == 0x000D ? "object"
+                      : p.prop_type == 0x0102 ? "binary"
+                                              : "other";
+    }
+    NodeHeap node;
+    LtpHeapCounters heaps;
+    DataTreeCounters trees;
+    std::map<std::string, uint64_t> errors;
+    if (open_node(blocks, census.profile, static_cast<uint32_t>(table_ref.nid), table_ref.bid_data,
+                  node, heaps, trees, errors, nullptr, failures) != NodeOpen::kOk ||
+        !node.source || !node.page_map_ok || node.header.b_client_sig != kClientSigTc)
+        return false;
+    auto decoded = read_tc(node.header, *node.source);
+    if (!decoded.ok())
+        return false;
+    const auto& table = decoded.value();
+    BthStats stats;
+    uint32_t index = 0;
+    size_t rows = 0, hits = 0;
+    auto walked = walk_tc_row_index(
+        table, census.profile, *node.source,
+        [&](const TcRowId& entry) {
+            ++rows;
+            if (entry.row_id == row_id) {
+                ++hits;
+                index = entry.row_index;
+            }
+            return true;
+        },
+        stats, failures);
+    if (!walked.ok() || hits != 1 || stats.skipped_records || stats.stopped_early ||
+        stats.trailing_bytes || !table.info.hnid_rows)
+        return false;
+    const auto width = tc_row_size(table.info);
+    const auto capacity = tc_rows_per_block(ndb::block_max_size(census.profile), width,
+                                            ndb::block_trailer_size(census.profile));
+    if (!capacity)
+        return false;
+    NodeValueSource values(*node.source, table_ref.bid_sub, census.profile, blocks, sub, trees,
+                           failures);
+    uint64_t base = 0;
+    std::vector<uint8_t> copy;
+    auto matrix = values.stream(table.info.hnid_rows, [&](util::ByteView bytes) -> util::Status {
+        if (index >= base && index - base < bytes.size() / width) {
+            auto part = bytes.sub((index - base) * width, width);
+            if (!part.ok())
+                return part.error();
+            copy.assign(part.value().data(), part.value().data() + width);
+        }
+        base += capacity;
+        return {};
+    });
+    if (!matrix.ok() || copy.empty())
+        return false;
+    util::ByteView row(copy.data(), copy.size(), 0);
+    std::printf("row=%X index=%u rows=%zu columns=%zu payload=%s count_match=%s\n", row_id, index,
+                rows, table.columns.size(), payload, rows == objects ? "yes" : "no");
+    size_t differences = 0;
+    bool row_matches = false;
+    std::set<uint32_t> tags;
+    for (const auto& col : table.columns) {
+        const auto id = static_cast<uint16_t>(col.tag >> 16);
+        const auto type = static_cast<uint16_t>(col.tag);
+        tags.insert(col.tag);
+        auto cell = tc_column_cell(table, col, row);
+        if (!cell.ok())
+            return false;
+        const auto data = cell.value().value;
+        const bool present = cell.value().exists;
+        if (col.tag == 0x67F20003)
+            row_matches = present && data.size() == 4 && data.u32(0).value() == row_id;
+        if (id == 0x67F2 || id == 0x67F3 || id == 0x3701)
+            continue;
+        PropInfo tc;
+        tc.hash = kFnvOffset;
+        tc.all_zero = true;
+        if (present && prop_type_is_tc_inline(type)) {
+            tc.bytes = data.size();
+            hash_bytes(tc.hash, data, tc.all_zero);
+        } else if (present) {
+            if (data.size() != 4)
+                return false;
+            tc.hnid = data.u32(0).value();
+            if (tc.hnid) {
+                tc.in_subnode = hid_type(tc.hnid) != kHidTypeHid;
+                auto size = values.stream(tc.hnid, [&](util::ByteView chunk) -> util::Status {
+                    hash_bytes(tc.hash, chunk, tc.all_zero);
+                    return {};
+                });
+                if (!size.ok())
+                    return false;
+                tc.bytes = size.value();
+            }
+        }
+        const auto* p = pc.contains(id) ? pc.at(id) : nullptr;
+        const char* storage = "n/a";
+        if (p && p->in_subnode && tc.in_subnode) {
+            auto a = find_subnode(object.bid_sub, p->hnid, blocks, sub, failures);
+            auto b = find_subnode(table_ref.bid_sub, tc.hnid, blocks, sub, failures);
+            if (!a.ok() || !b.ok())
+                return false;
+            storage = a.value().bid_data == b.value().bid_data ? "shared" : "separate";
+        }
+        const char* result = "match";
+        if (!p || !present)
+            result = p ? "pc_only" : present ? "tc_only" : "neither";
+        else if (p->prop_type != type)
+            result = "type";
+        else if (type == 0x000B && tc.bytes == 1)
+            result = p->bool_set == !tc.all_zero ? "match" : "value";
+        else if (p->bytes != tc.bytes)
+            result = "length";
+        else if (p->hash != tc.hash)
+            result = "value";
+        if (std::string_view(result) != "match" && std::string_view(result) != "neither")
+            ++differences;
+        std::printf("tag=%08X pc_type=%04X pc_bytes=%llu tc_bytes=%llu pc_sub=%s tc_sub=%s "
+                    "block=%s result=%s\n",
+                    col.tag, p ? unsigned(p->prop_type) : 0u,
+                    static_cast<unsigned long long>(p ? p->bytes : 0),
+                    static_cast<unsigned long long>(tc.bytes), p && p->in_subnode ? "yes" : "no",
+                    tc.in_subnode ? "yes" : "no", storage, result);
+    }
+    if (!errors.empty() || failures.total())
+        return false;
+    // [MS-PST] 2.4.6.1.1 and 2.4.6.2.1.
+    for (auto tag :
+         {0x0E200003u, 0x3704001Fu, 0x37050003u, 0x370B0003u, 0x67F20003u, 0x67F30003u}) {
+        if (!tags.contains(tag))
+            std::printf("missing_column=%08X\n", tag);
+        const auto id = static_cast<uint16_t>(tag >> 16);
+        if ((id == 0x0E20 || id == 0x3705 || id == 0x370B) &&
+            (!pc.contains(id) || pc.at(id)->prop_type != 3))
+            std::printf("missing_pc_tag=%08X\n", tag);
+    }
+    std::printf("row_id_match=%s differences=%zu\n", row_matches ? "yes" : "no", differences);
+    return true;
+}
+
+int inspect(const std::wstring& path, const std::vector<uint32_t>& ids, bool attachment) {
     auto file = util::FileReader::open_stable(path);
     if (!file.ok()) {
         std::puts("Cannot open the PST for stable reading. Close Outlook and use a local copy.");
@@ -315,6 +506,8 @@ int inspect(const std::wstring& path, const std::vector<uint32_t>& ids) {
         return 3;
     }
     const auto& census = read.value();
+    if (attachment)
+        return inspect_attachment(file.value(), census, ids[0], ids[1]) ? 0 : 3;
     ndb::BlockReadCounters counters;
     ndb::FailureLog failures;
     FileBlockSource blocks(file.value(), census.profile, census.bbt_index, counters, failures);
@@ -430,9 +623,11 @@ bool parse_hex_ids(std::string_view input, std::vector<uint32_t>& out) {
 
 int wmain(int argc, wchar_t** argv) {
     const bool prompt = argc == 2;
+    const bool attachment = argc >= 3 && std::wstring_view(argv[2]) == L"--attachment";
     if (!prompt && argc < 3) {
         std::puts("Drag a copy of the PST onto PstRowCheck.exe or run PstRowCheck.exe file.pst "
                   "HEX_ROW_ID [HEX_ROW_ID ...]");
+        std::puts("For one attachment: PstRowCheck.exe file.pst --attachment HEX_MESSAGE HEX_ROW");
         return 1;
     }
     std::string text;
@@ -441,8 +636,9 @@ int wmain(int argc, wchar_t** argv) {
                   << std::flush;
         std::getline(std::cin, text);
     } else {
-        for (int i = 2; i < argc; ++i) {
-            if (i > 2)
+        const int first = attachment ? 3 : 2;
+        for (int i = first; i < argc; ++i) {
+            if (i > first)
                 text.push_back(' ');
             for (wchar_t ch : std::wstring_view(argv[i])) {
                 if (ch > 127)
@@ -453,9 +649,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::vector<uint32_t> ids;
     int status = 1;
-    if (parse_hex_ids(text, ids)) {
+    if (parse_hex_ids(text, ids) && (!attachment || (argc == 5 && ids.size() == 2))) {
         std::puts("Reading the PST index locally. This may take a few minutes.");
-        status = inspect(argv[1], ids);
+        status = inspect(argv[1], ids, attachment);
     }
     std::puts(status == 0 ? "Selected property tags and lengths read. This is not a full PST "
                             "verification."

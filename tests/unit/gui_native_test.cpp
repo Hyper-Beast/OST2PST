@@ -198,7 +198,8 @@ HWND progress_control(HWND w) {
     }
     throw std::runtime_error("native progress control missing");
 }
-void modal_action(HWND owner, int answer, const std::function<void()>& action) {
+void modal_action(HWND owner, int answer, const std::function<void()>& action,
+                  bool task_dialog = false) {
     struct Match {
         HWND owner;
         HWND found = nullptr;
@@ -223,7 +224,9 @@ void modal_action(HWND owner, int answer, const std::function<void()>& action) {
                 },
                 reinterpret_cast<LPARAM>(&match));
             if (match.found) {
-                if (answer)
+                if (task_dialog && answer)
+                    SendMessageW(match.found, TDM_CLICK_BUTTON, answer, 0);
+                else if (answer)
                     SendMessageW(match.found, WM_COMMAND, MAKEWPARAM(answer, BN_CLICKED),
                                  reinterpret_cast<LPARAM>(GetDlgItem(match.found, answer)));
                 else
@@ -357,6 +360,16 @@ int wmain(int argc, wchar_t** argv) {
             }
             click(w, kPrimary);
             const auto destination = root / L"ui-stop.pst";
+            auto checked = [&] { return IsDlgButtonChecked(w, kCompatibility) == BST_CHECKED; };
+            check(IsWindowVisible(GetDlgItem(w, kCompatibility)) && !checked(),
+                  "compatibility defaults off");
+            modal_action(w, 0, [&] { click(w, kCompatibility); }, true);
+            check(!checked(), "closing warning keeps mode off");
+            modal_action(w, IDYES, [&] { click(w, kCompatibility); }, true);
+            check(checked(), "explicit opt in");
+            click(w, kCompatibility);
+            check(!checked(), "turn off without dialog");
+            modal_action(w, IDYES, [&] { click(w, kCompatibility); }, true);
             check_links(w);
             SetWindowTextW(GetDlgItem(w, kPath), (root / L"CON.pst").c_str());
             click(w, kPrimary);
@@ -371,6 +384,7 @@ int wmain(int argc, wchar_t** argv) {
                 switch_language(w, lang);
                 check(caption(GetDlgItem(w, kPath)) == destination.wstring(),
                       "destination survives switch");
+                check(checked(), "opt in survives language change");
             }
             click(w, kPrimary);
             ProgressMessages progress_seen;
@@ -401,6 +415,11 @@ int wmain(int argc, wchar_t** argv) {
             click(w, kResume);
             check(until([&] { return IsWindowVisible(GetDlgItem(w, kReport)) != FALSE; }, 90000),
                   "UI resumes to authoritative success");
+            std::ifstream report(destination.wstring() + L".report.json");
+            std::string json;
+            std::getline(report, json);
+            check(json.find("\"outlook_compatibility\":true") != std::string::npos,
+                  "worker resumes same mode");
             check_links(w);
             const auto bad = root / L"bad.ost";
             std::ofstream(bad) << "not an OST";
@@ -409,6 +428,7 @@ int wmain(int argc, wchar_t** argv) {
                 check_links(w);
                 SetWindowTextW(GetDlgItem(w, kPath), input.c_str());
                 click(w, kPrimary);
+                check(!checked(), "new conversion resets experimental option");
                 SetWindowTextW(GetDlgItem(w, kPath),
                                (root / (L"ui-" + input.stem().wstring() + L".pst")).c_str());
                 click(w, kPrimary);

@@ -8,7 +8,7 @@
 #include "ost2pst/ltp/prop_type.h"
 #include "ost2pst/writer/layout.h"
 
-#include "internal/conversation_index.h"
+#include "internal/compatibility.h"
 #include "internal/put.h"
 
 namespace ost2pst::writer {
@@ -344,8 +344,10 @@ Result<TcNode> build_table_from(const std::vector<TcColumnSpec>& column_specs,
                 continue; // [MS-PST] 2.3.4.4.3: a cell that does not exist has no value
             }
             const auto source = cell_source(row, input);
-            const bool subnode = size > kTcHeapValueMaxBytes ||
-                                 internal::separate_index(columns[column_index].tag, size);
+            const auto& spec = column_specs[input];
+            const bool subnode =
+                size > kTcHeapValueMaxBytes ||
+                internal::shared_projection(spec.compatibility_metadata, spec.tag, size);
             if (source && subnode) {
                 value_in_subnode.set(row_index * columns.size() + column_index, 1);
                 ++subnode_values;
@@ -440,9 +442,12 @@ Result<TcNode> build_table_from(const std::vector<TcColumnSpec>& column_specs,
                 return nid.error();
             }
             value_hid.set(cell, nid.value());
+            const auto input = columns[column_index].input_index;
+            const auto& spec = column_specs[input];
             node.subnodes.push_back(
-                LocalSubnode{nid.value(), row.values[columns[column_index].input_index],
-                             cell_source(row, columns[column_index].input_index)});
+                LocalSubnode{nid.value(), row.values[input], cell_source(row, input),
+                             internal::shared_projection(spec.compatibility_metadata, spec.tag,
+                                                         cell_size(row, input))});
         }
     }
 

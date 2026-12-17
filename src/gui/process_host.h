@@ -24,7 +24,8 @@ class ProcessHost {
     ProcessHost(const ProcessHost&) = delete;
     ProcessHost& operator=(const ProcessHost&) = delete;
     void start(HWND window, uint64_t run, const std::wstring& worker, const std::wstring& input,
-               const std::wstring& output, bool resume, bool allow_low_space = false);
+               const std::wstring& output, bool resume, bool allow_low_space = false,
+               bool outlook_compatibility = false);
     void stop();
     Snapshot snapshot();
 
@@ -37,7 +38,8 @@ class ProcessHost {
     bool stop_requested_ = false;
     std::atomic<bool> notification_pending_{false};
     void notify();
-    void run(std::wstring worker, std::wstring input, std::wstring output, bool resume, bool allow_low_space);
+    void run(std::wstring worker, std::wstring input, std::wstring output, bool resume,
+             bool allow_low_space, bool outlook_compatibility);
 };
 std::wstring worker_path();
 } // namespace ost2pst::gui

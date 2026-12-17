@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ost2pst/msg/pst_consistency.h"
 #include "ost2pst/util/crc32.h"
 #include "ost2pst/writer/content.h"
 
@@ -134,7 +135,8 @@ int child(const std::filesystem::path& source, const std::filesystem::path& outp
             terminate();
         return {};
     };
-    return cli::run_full(source.wstring(), output.wstring(), resume, hooks);
+    return cli::run_full(source.wstring(), output.wstring(), resume, hooks, false, false,
+                         point == 95);
 }
 
 void remove_fixture_output(const std::filesystem::path& output) {
@@ -172,6 +174,36 @@ void check_full_process_recovery() {
     };
     TEST_EQ(run(baseline, -1, false), 0u, "uninterrupted full conversion baseline");
     const auto expected = read_bytes(baseline);
+    const auto candidate = root / L"exclusive.tmp";
+    HANDLE handle = CreateFileW(candidate.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0,
+                                nullptr, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    TEST_CHECK(handle != INVALID_HANDLE_VALUE);
+    DWORD written = 0;
+    TEST_CHECK(
+        WriteFile(handle, expected.data(), static_cast<DWORD>(expected.size()), &written, nullptr));
+    TEST_CHECK(written == expected.size() && FlushFileBuffers(handle));
+    TEST_CHECK(!util::FileReader::open(candidate.wstring()).ok());
+    TEST_CHECK(!util::FileReader::duplicate_output(nullptr).ok());
+    {
+        auto reader = util::FileReader::duplicate_output(handle);
+        TEST_OK(reader, "duplicate exclusive candidate");
+        if (reader.ok()) {
+            TEST_OK(msg::verify_generated_pst(reader.value(), expected.size(),
+                                              cli::kFullIndexWorkspaceBudget),
+                    "read back exact unpublished candidate");
+            TEST_CHECK(!msg::verify_generated_pst(reader.value(), expected.size() + 1,
+                                                  cli::kFullIndexWorkspaceBudget)
+                            .ok());
+        }
+    }
+    TEST_CHECK(FlushFileBuffers(handle) && CloseHandle(handle));
+    TEST_CHECK(!std::filesystem::exists(candidate));
+    TEST_CHECK(run(baseline, 95, true) != 0);
+    const auto experimental = root / L"compat.pst";
+    TEST_EQ(run(experimental, 95, false), 0u, "opt-in conversion");
+    TEST_CHECK(run(experimental, -1, true) != 0);
+    TEST_EQ(run(experimental, 95, true), 0u, "resume with same policy");
+    remove_fixture_output(experimental);
     const auto expected_items = read_bytes(baseline.wstring() + L".items.jsonl");
     const auto constrained = root / L"constrained.pst";
     TEST_EQ(run(constrained, 93, false), 0u, "full pipeline with a 64 KiB shared cache");
@@ -199,6 +231,13 @@ void check_full_process_recovery() {
         const auto work = std::filesystem::path(output.wstring() + L".work");
         if (std::filesystem::exists(work))
             write_bytes(work / L"foreign.txt", {42});
+        if (point == 20 + static_cast<int>(cli::FullPoint::kAssemblyBegin) ||
+            point == 20 + static_cast<int>(cli::FullPoint::kReady)) {
+            const auto before = read_bytes(work / L"data.bin");
+            TEST_CHECK(run(output, 95, true) != 0);
+            TEST_CHECK(read_bytes(work / L"data.bin") == before &&
+                       !std::filesystem::exists(output));
+        }
         TEST_EQ(run(output, -1, true), 0u, "resume the same binary and source to completion");
         TEST_CHECK(read_bytes(output) == expected);
         TEST_CHECK(read_bytes(output.wstring() + L".items.jsonl") == expected_items);

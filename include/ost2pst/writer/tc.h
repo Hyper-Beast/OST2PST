@@ -16,6 +16,7 @@ namespace ost2pst::writer {
 struct TcColumnSpec {
     uint32_t tag =
         0; // [MS-PST] 1.1 property tag: property id in the high 16 bits, type in the low 16
+    bool compatibility_metadata = false;
 };
 
 // One row of the Row Matrix. values holds one entry per column, in the order the columns were

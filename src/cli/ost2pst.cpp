@@ -46,7 +46,10 @@ void print_usage() {
     printf("\n");
     printf("  ost2pst --empty <file>\n");
     printf("      write a blank Unicode PST, then re-read it\n");
-    printf("  ost2pst [--resume | --allow-low-space] <in.ost> <out.pst>\n");
+    printf(
+        "  ost2pst [--resume | --allow-low-space] [--outlook-compatibility] <in.ost> <out.pst>\n");
+    printf("  --outlook-compatibility  Experimental. Leave off unless a generated PST has Outlook "
+           "or SCANPST errors.\n");
     printf("      convert the full mailbox with durable item outcomes and reports\n");
     printf("  ost2pst --dry-run <input> [output]\n");
     printf("      check physical structures and plan the mailbox without writing files\n");
@@ -639,8 +642,13 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
     bool verify = false;
     bool events_json = false;
     bool allow_low_space = false;
+    bool outlook_compatibility = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring argument = argv[index];
+        if (argument == L"--outlook-compatibility") {
+            outlook_compatibility = true;
+            continue;
+        }
         if (argument == L"--allow-low-space") {
             allow_low_space = true;
             continue;
@@ -721,9 +729,11 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--allow-low-space is for a new full conversion only\n");
         return kExitUsage;
     }
-    if (events_json && (dry_run || verify || empty_mode || folder_nid != 0 || cap_given || force ||
-                        input.empty() || output.empty())) {
-        std::fprintf(stderr, "--events-json requires full conversion or full resume\n");
+    if ((events_json || outlook_compatibility) &&
+        (dry_run || verify || empty_mode || folder_nid != 0 || cap_given || force ||
+         input.empty() || output.empty())) {
+        std::fprintf(stderr, "%s requires full conversion or full resume\n",
+                     outlook_compatibility ? "--outlook-compatibility" : "--events-json");
         return kExitUsage;
     }
     if (dry_run || verify) {
@@ -768,5 +778,6 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
             "full mode needs input and output and does not accept --force or --max-messages\n");
         return kExitUsage;
     }
-    return ost2pst::cli::run_full(input, output, resume, {}, events_json, allow_low_space);
+    return ost2pst::cli::run_full(input, output, resume, {}, events_json, allow_low_space,
+                                  outlook_compatibility);
 }

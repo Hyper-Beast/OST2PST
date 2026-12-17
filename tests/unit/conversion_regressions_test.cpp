@@ -452,6 +452,18 @@ void check_projection_sync() {
     inspect(built.content.plan, [&](const msg::SubsetMessage& read) {
         TEST_OK(msg::verify_attachment_metadata(read), "projected attachment metadata matches PC");
         TEST_EQ(read.attachments.size(), 1u, "one attachment");
+        auto orphan = read;
+        auto& part = orphan.attachments.front();
+        for (auto& prop : part.values) {
+            if (prop.tag == 0x370E001F) {
+                prop.prop_id = 0x370F;
+                prop.tag = 0x370F001F;
+            }
+        }
+        auto orphaned = msg::verify_attachment_metadata(orphan);
+        TEST_CHECK(!orphaned.ok());
+        if (!orphaned.ok())
+            TEST_STR(orphaned.error().field, "attachment.row_metadata", "row-only MIME tag");
         auto stale = read;
         for (auto& cell : stale.attachments.front().row_values) {
             if (cell.tag == 0x7FFE000B) {
@@ -476,6 +488,51 @@ void check_projection_sync() {
             TEST_STR(bad_mime.error().field, "attachment.row_metadata", "stale attachment mime");
     });
 }
+
+void check_attachment_mime_types() {
+    writer::ContentMessage message;
+    message.attachments.columns = {{0x370E001F}};
+    const std::vector<uint8_t> unicode{'a', 0, '/', 0, 'b', 0};
+    for (int i = 0; i < 4; ++i) {
+        writer::ContentAttachment part;
+        part.has_payload = true;
+        part.payload = {1, 2, 3};
+        part.properties = {{0x3705, 3, {1, 0, 0, 0}}};
+        writer::ContentRow row;
+        if (i == 0 || i == 1)
+            row.cells.push_back({0x370E001F, unicode});
+        if (i == 1)
+            part.properties.push_back({0x370E, 0x001E, {'a', '/', 'b'}});
+        if (i == 2)
+            row.cells.push_back({0x370E001F, {}, true});
+        message.attachment_objects.push_back(std::move(part));
+        message.attachments.rows.push_back(std::move(row));
+    }
+    auto item = writer::build_item_plan(message, 0x200024, 0x8082, 1);
+    TEST_OK(item, "build attachment MIME metadata");
+    if (!item.ok())
+        return;
+    inspect(item.value().content.plan, [&](const msg::SubsetMessage& read) {
+        TEST_OK(msg::verify_attachment_metadata(read), "MIME metadata and measured sizes");
+        TEST_EQ(read.attachments.size(), 4u, "all MIME cases");
+        for (size_t i = 0; i < read.attachments.size(); ++i) {
+            const auto& part = read.attachments[i];
+            size_t count = 0;
+            for (const auto& v : part.values) {
+                if (v.prop_id != 0x370E)
+                    continue;
+                ++count;
+                TEST_EQ(v.prop_type, i == 1 ? 0x001E : 0x001F, "preserve PC type");
+                TEST_CHECK(v.absent == (i == 2));
+                if (i == 0)
+                    TEST_CHECK(value_bytes(v) == unicode);
+                if (i == 1)
+                    TEST_CHECK(value_bytes(v) == std::vector<uint8_t>({'a', '/', 'b'}));
+            }
+            TEST_EQ(count, i == 3 ? 0u : 1u, "one MIME property unless absent from both");
+        }
+    });
+}
 } // namespace
 
 int main() {
@@ -486,5 +543,6 @@ int main() {
     check_empty_attachment();
     check_index_budget();
     check_projection_sync();
+    check_attachment_mime_types();
     return test::finish("conversion_regressions_test");
 }

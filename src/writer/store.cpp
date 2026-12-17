@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -171,6 +172,15 @@ struct BlockState {
     BlockIndex<BlockRecord> blocks;
     std::vector<std::vector<uint8_t>> internal_bytes;
     uint64_t external_count = 0;
+    // The staged assembler has already compared the external bytes. Reuse
+    // an XBLOCK only for identical ordered physical slots within one message.
+    // Duplicate attachments must use the same root as their table rows.
+    // The graph is immutable throughout emission.
+    struct AttachmentTree {
+        const std::vector<uint64_t>* slots;
+        uint64_t root;
+    };
+    std::multimap<uint64_t, AttachmentTree> attachment_trees;
 
     uint64_t append(std::vector<uint8_t> bytes, bool internal) {
         BlockRecord record;
@@ -203,7 +213,7 @@ constexpr uint64_t kSiblockMaxEntries = (ndb::kPstBlockMaxCb - kSubnodeHeaderSiz
 Result<std::pair<uint64_t, uint64_t>> emit_tree(BlockState& state,
                                                 const std::vector<uint64_t>& data_blocks,
                                                 const std::vector<StoreSubnode>& subnodes,
-                                                size_t depth = 0) {
+                                                [[maybe_unused]] uint64_t owner, size_t depth = 0) {
     // Bound trusted-plan recursion too: corrupt item ancestry must never exhaust the stack.
     if (depth > 64)
         return make_error(ErrorKind::kUnsupported, "writer.store.depth", 0, depth);
@@ -213,12 +223,35 @@ Result<std::pair<uint64_t, uint64_t>> emit_tree(BlockState& state,
     std::vector<std::pair<uint64_t, uint64_t>> children;
     children.reserve(subnodes.size());
     for (const StoreSubnode& subnode : subnodes) {
-        Result<std::pair<uint64_t, uint64_t>> child =
-            emit_tree(state, subnode.data_blocks, subnode.subnodes, depth + 1);
+        const auto& slots = subnode.data_blocks;
+        const bool candidate =
+            subnode.compatibility_metadata &&
+            (owner == ltp::kNidTypeAttachmentTable || owner == ltp::kNidTypeAttachment) &&
+            ltp::nid_type(subnode.nid) == ltp::kNidTypeLtp && subnode.subnodes.empty() &&
+            slots.size() > 1 && slots.size() <= kXblockMaxChildren;
+        if (candidate) {
+            auto [first, last] = state.attachment_trees.equal_range(slots.front());
+            auto match = std::find_if(first, last, [&](const auto& entry) {
+                return *entry.second.slots == slots &&
+                       state.blocks[entry.second.root].references < UINT16_MAX - 1;
+            });
+            if (match != last) {
+                // MS-PST 2.2.2.7.7.3.1. Another SLENTRY points at the same
+                // root. Its rgbid entries still exist only once.
+                ++state.blocks[match->second.root].references;
+                children.emplace_back(match->second.root, kNoBlock);
+                continue;
+            }
+        }
+        Result<std::pair<uint64_t, uint64_t>> child = emit_tree(
+            state, subnode.data_blocks, subnode.subnodes, ltp::nid_type(subnode.nid), depth + 1);
         if (!child.ok()) {
             return child.error();
         }
         children.push_back(child.value());
+        if (candidate && state.attachment_trees.size() < 256)
+            state.attachment_trees.emplace(slots.front(),
+                                           BlockState::AttachmentTree{&slots, child.value().first});
     }
 
     // Account for every generated X/XX/SL/SIBLOCK before adding this node's structures.
@@ -505,8 +538,9 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
     std::vector<std::pair<uint64_t, uint64_t>> node_slots;
     node_slots.reserve(nodes.size());
     for (const StoreNode& node : nodes) {
+        state.attachment_trees.clear();
         Result<std::pair<uint64_t, uint64_t>> slots =
-            emit_tree(state, node.data_blocks, node.subnodes);
+            emit_tree(state, node.data_blocks, node.subnodes, ltp::nid_type(node.nid));
         if (!state.blocks.status().ok())
             return state.blocks.status().error();
         if (!slots.ok()) {

@@ -27,7 +27,6 @@
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/msg/item_conversion.h"
 #include "ost2pst/msg/pst_consistency.h"
-#include "ost2pst/ndb/probe.h"
 #include "ost2pst/util/conversion_space.h"
 #include "ost2pst/util/file_reader.h"
 #include "ost2pst/writer/staging_workspace.h"
@@ -367,47 +366,22 @@ Status replay(const writer::StagingJournal& journal, const msg::MailboxManifest&
 
 Status verify_candidate(const std::wstring& path, uint64_t size,
                         const msg::MailboxManifest& manifest, const msg::OutcomeLedger& ledger,
-                        std::shared_ptr<util::Workspace> resources) {
+                        std::shared_ptr<util::Workspace> resources, bool outlook_compatibility) {
     auto opened = util::FileReader::open(path);
     if (!opened.ok())
         return opened.error();
     const auto& file = opened.value();
-    if (file.size() != size)
-        return invalid("full.verify_size", file.size(), "candidate length changed");
-    {
-        ndb::ProbeOptions probe_options;
-        probe_options.workspace_budget = kFullIndexWorkspaceBudget;
-        probe_options.verify_pst_allocation = true;
-        probe_options.generated_pst = true;
-        auto probe = ndb::probe_file(file, probe_options);
-        if (!probe.ok())
-            return probe.error();
-        if (!probe.value().clean && !probe.value().failures.empty()) {
-            const auto& first = probe.value().failures.front();
-            return util::make_error(util::ErrorKind::kBadField, "full.verify_" + first.field,
-                                    first.offset, first.value, first.detail);
-        }
-        if (probe.value().refusal || !probe.value().clean)
-            return invalid("full.verify_ndb", probe.value().failure_total, "candidate NDB failed");
-    }
-    ltp::LtpReadOptions read_options;
-    read_options.index_workspace_budget = kFullIndexWorkspaceBudget;
-    read_options.scan_blocks =
-        false; // Every committed item is extracted with a bounded spool below.
-    auto read = ltp::read_ltp(file, read_options);
-    if (!read.ok())
-        return read.error();
-    const auto& census = read.value();
-    if (census.refusal || !census.clean ||
-        census.named_properties != manifest.registry.entries().size())
-        return invalid("full.verify_ltp", census.failure_total, "candidate LTP or registry failed");
-    auto consistent = msg::verify_pst_consistency(file, census, true);
-    if (!consistent.ok()) {
-        auto error = consistent.error();
+    auto read =
+        msg::verify_generated_pst(file, size, kFullIndexWorkspaceBudget, outlook_compatibility);
+    if (!read.ok()) {
+        auto error = read.error();
         if (error.kind != ErrorKind::kIo)
             error.field = "full.verify_" + error.field;
         return error;
     }
+    const auto& census = read.value();
+    if (census.named_properties != manifest.registry.entries().size())
+        return invalid("full.verify_ltp", census.failure_total, "candidate registry failed");
     ndb::BlockReadCounters counters;
     ndb::FailureLog failures(20);
     ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, counters, failures);
@@ -546,6 +520,9 @@ Status reports(writer::Publication& publication, const writer::StagingWorkspace&
         << ",\"status\":" << quoted(complete ? "complete" : "incomplete")
         << ",\"exit_code\":" << (complete ? 0 : 3) << ",\"internal_verification\":\"passed\""
         << ",\"independent_review\":\"pending\",\"outlook_acceptance\":\"pending\""
+        << ",\"outlook_compatibility\":"
+        << (workspace.manifest().conversion.options.count("outlook_compatibility") ? "true"
+                                                                                   : "false")
         << ",\"source_sha256\":"
         << quoted(util::sha256_hex(workspace.manifest().conversion.source_sha256))
         << ",\"source_size\":" << workspace.manifest().conversion.source_size
@@ -607,7 +584,7 @@ Status reports(writer::Publication& publication, const writer::StagingWorkspace&
 
 Result<int> convert(const std::wstring& input, const std::wstring& output, bool resume,
                     Clock::time_point start, const FullConversionHooks& hooks, bool& input_phase,
-                    GuiEvents& events, bool allow_low_space) {
+                    GuiEvents& events, bool allow_low_space, bool outlook_compatibility) {
     const auto observe = [&](FullPoint point) {
         if (hooks.phase)
             hooks.phase(point);
@@ -679,6 +656,8 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     identity.record_budget = static_cast<uint32_t>(std::max<uint64_t>(100000, required_records));
     identity.converter_sha256 = binary_digest.value();
     identity.options = {{"mode", "full-v1"}, {"hierarchy", "imported-ost"}, {"search", "excluded"}};
+    if (outlook_compatibility)
+        identity.options.emplace("outlook_compatibility", "metadata-v1");
     writer::RunId id{};
     std::random_device random;
     for (auto& byte : id)
@@ -751,6 +730,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         msg::SubsetOptions extraction;
         extraction.spool = &spool;
         extraction.workspace = resources;
+        extraction.outlook_compatibility = outlook_compatibility;
         extraction.workspace_budget = std::max<uint64_t>(512ull << 20, resources->memory->limit());
         auto prepared = msg::prepare_item(census, blocks, item, manifest.registry, extraction);
         if (!prepared.ok())
@@ -808,6 +788,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
                 associated(journal, std::move(state.associated), resources);
             writer::FolderPlanRequest request;
             request.workspace = resources;
+            request.outlook_compatibility = outlook_compatibility;
             request.folder = state.summary;
             request.properties = std::move(state.properties);
             request.normal_rows = &normal;
@@ -864,6 +845,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         ObservedCandidate observed_candidate(candidate, hooks);
         writer::StagedAssemblyOptions assembly_options;
         assembly_options.workspace = resources;
+        assembly_options.metadata_only = outlook_compatibility;
         auto assembled =
             writer::assemble_staged(journal, observed_candidate, assembly_options, &assembly);
         if (!assembled.ok())
@@ -875,8 +857,9 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         if (!closed.ok())
             return closed.error();
         observe(FullPoint::kVerificationOpen);
-        auto verified = verify_candidate(publication.path(writer::PublicationArtifact::kPst),
-                                         candidate_size, manifest, ledger, resources);
+        auto verified =
+            verify_candidate(publication.path(writer::PublicationArtifact::kPst), candidate_size,
+                             manifest, ledger, resources, outlook_compatibility);
         if (!verified.ok())
             return verified.error();
         observe(FullPoint::kVerified);
@@ -935,12 +918,14 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
 } // namespace
 
 int run_full(const std::wstring& input, const std::wstring& output, bool resume,
-             const FullConversionHooks& hooks, bool events_json, bool allow_low_space) {
+             const FullConversionHooks& hooks, bool events_json, bool allow_low_space,
+             bool outlook_compatibility) {
     const auto start = Clock::now();
     bool input_phase = true;
     GuiEvents events(events_json);
     events.start();
-    auto result = convert(input, output, resume, start, hooks, input_phase, events, allow_low_space);
+    auto result = convert(input, output, resume, start, hooks, input_phase, events, allow_low_space,
+                          outlook_compatibility);
     int code = 1;
     if (result.ok()) {
         code = result.value();

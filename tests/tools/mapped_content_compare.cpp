@@ -186,6 +186,21 @@ void message(const msg::SubsetMessage& a, const msg::SubsetMessage& b, const std
         const auto& y = b.attachments[i];
         const auto at = path + "/a" + std::to_string(i);
         require(x.pc_read && y.pc_read, at + " attachment PC");
+        // Check the original row too: a newly copied PC must not become
+        // its own sole authority when comparing row-only metadata.
+        for (const auto& cell : x.row_values) {
+            if (cell.tag != 0x3704001F && cell.tag != 0x3707001F && cell.tag != 0x370E001F)
+                continue;
+            if (std::any_of(x.values.begin(), x.values.end(),
+                            [&](const auto& v) { return v.prop_id == cell.prop_id; }))
+                continue;
+            const auto dst = std::find_if(y.values.begin(), y.values.end(),
+                                          [&](const auto& v) { return v.tag == cell.tag; });
+            require(dst != y.values.end() && dst->absent == cell.absent &&
+                        dst->byte_count() == cell.byte_count() &&
+                        hash_bytes(dst->bytes, dst->source) == hash_bytes(cell.bytes, cell.source),
+                    at + " row-only metadata changed " + hex(cell.prop_id));
+        }
         values(x.row_values, y.row_values, at + "/attachment-row", false, false, &y);
         values(x.values, y.values, at + "/attachment", false, false, &y);
         require(x.payload_read == y.payload_read && x.payload_bytes == y.payload_bytes &&

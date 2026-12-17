@@ -254,22 +254,24 @@ void check_late_conversation_index() {
     }
     // The two independent local subnode IDs refer to identical index bytes.
     plan.blocks.push_back({std::vector<uint8_t>(2712, 0x55)});
-    plan.nodes.back().subnodes.push_back({0x3F, {16}, {}});
+    plan.nodes.back().subnodes.push_back({0x3F, {16}, {}, true});
+    plan.blocks.push_back(plan.blocks.back());
+    plan.nodes.back().subnodes.push_back({0x7F, {17}, {}}); // identical payload
     TEST_OK(stage_plan(journal, key(1), StagedOutcome::kConverted, plan, {}), "late message");
     StorePlan table;
     table.blocks.push_back({{0x7C}});
     table.blocks.push_back({std::vector<uint8_t>(2712, 0x55)});
-    table.nodes.push_back({0x808E, 0, {0}, {{0x5F, {1}, {}}}});
+    table.nodes.push_back({0x808E, 0, {0}, {{0x5F, {1}, {}, true}}});
     TEST_OK(stage_plan(journal, key(2), StagedOutcome::kConverted, table, {}), "late table");
     StagedAssemblyStats stats;
     TEST_OK(assemble_staged(journal, output, {16}, &stats), "bounded late index");
     TEST_CHECK(stats.index_saturated);
     TEST_EQ(stats.index_entries, 16u, "respect fixed cache capacity");
-#ifdef OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
-    TEST_EQ(stats.avoided_payload_bytes, 2712u, "retain the late index for the contents table");
-#else
     TEST_EQ(stats.avoided_payload_bytes, 0u, "ordinary cache remains first-come first-served");
-#endif
+    MemoryFile selective;
+    TEST_OK(assemble_staged(journal, selective, {1, {}, true}, &stats), "selective assembly");
+    TEST_EQ(stats.avoided_payload_bytes, 2712u, "share only the two projections");
+    TEST_EQ(stats.shared_references, 1u, "identical payload remains independent");
 }
 
 void check_sharing_collision_budget_and_ref_limit() {
@@ -360,6 +362,9 @@ void check_bad_metadata() {
     // Mutate the fake file only to reach parser validation. Real resume additionally refuses
     // any digest mismatch before these bytes can be used or an uncommitted suffix truncated.
     data.bytes[8] = 2;
+    TEST_ERROR(read_staged_plan(journal, 0), ErrorKind::kBadField, "staged_plan.version",
+               "missing v2 metadata marker");
+    data.bytes[8] = 3;
     TEST_ERROR(read_staged_plan(journal, 0), ErrorKind::kBadField, "staged_plan.version",
                "future private format");
     data.bytes = saved;

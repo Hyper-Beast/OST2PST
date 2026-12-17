@@ -4,10 +4,11 @@
 #include <array>
 #include <limits>
 #include <set>
+#include <type_traits>
 #include <utility>
 
-#include "ost2pst/ndb/layout.h"
 #include "ost2pst/ltp/layout.h"
+#include "ost2pst/ndb/layout.h"
 #include "ost2pst/util/crc32.h"
 
 #include "internal/block_index.h"
@@ -34,6 +35,7 @@ Status invalid(const char* field, uint64_t value, const char* detail) {
 
 class Encoder {
   public:
+    bool marked = false;
     explicit Encoder(std::shared_ptr<util::Workspace> workspace = {}) {
         if (workspace)
             spool = std::make_shared<util::SpillBuffer>(workspace);
@@ -112,6 +114,8 @@ class Encoder {
 
 class Decoder {
   public:
+    bool marked = false;
+    bool saw_marker = false;
     explicit Decoder(ByteView bytes) : bytes_(bytes) {}
     explicit Decoder(util::SharedBytes source) : source_(std::move(source)) {}
     Status status;
@@ -224,6 +228,16 @@ Status encode_node(Encoder& encoded, const Node& node, uint64_t block_count, uin
         return invalid("staged_plan.node_budget", depth, "node graph exceeds its record budget");
     }
     encoded.number(node.nid, 4);
+    // v2 reserves one otherwise invalid count as a marker before the real count.
+    if constexpr (std::is_same_v<Node, StoreSubnode>) {
+        if (node.compatibility_metadata) {
+            if (ltp::nid_type(node.nid) != ltp::kNidTypeLtp || !node.subnodes.empty() ||
+                node.data_blocks.empty())
+                return invalid("staged_plan.metadata", node.nid, "expected a leaf LTP value");
+            encoded.marked = true;
+            encoded.number(kObjects + 1, 4);
+        }
+    }
     encoded.number(node.data_blocks.size(), 4);
     for (const auto slot : node.data_blocks) {
         if (slot >= block_count)
@@ -253,7 +267,14 @@ void decode_node(Decoder& decoded, Node& node, uint64_t block_count, uint32_t de
         return;
     }
     node.nid = static_cast<uint32_t>(decoded.number(4));
-    const uint32_t blocks = decoded.count();
+    uint32_t blocks = decoded.count(decoded.marked && depth ? kObjects + 1 : kObjects);
+    if constexpr (std::is_same_v<Node, StoreSubnode>) {
+        if (decoded.marked && blocks == kObjects + 1) {
+            decoded.saw_marker = true;
+            node.compatibility_metadata = true;
+            blocks = decoded.count();
+        }
+    }
     for (uint32_t index = 0; index < blocks && decoded.status.ok(); ++index) {
         const auto slot = decoded.number(8);
         if (slot >= block_count) {
@@ -264,6 +285,13 @@ void decode_node(Decoder& decoded, Node& node, uint64_t block_count, uint32_t de
         node.data_blocks.push_back(slot);
     }
     const uint32_t children = decoded.count();
+    if constexpr (std::is_same_v<Node, StoreSubnode>) {
+        if (node.compatibility_metadata &&
+            (ltp::nid_type(node.nid) != ltp::kNidTypeLtp || children || !blocks)) {
+            decoded.status = invalid("staged_plan.metadata", node.nid, "expected a leaf LTP value");
+            return;
+        }
+    }
     std::set<uint32_t> seen;
     for (uint32_t index = 0; index < children && decoded.status.ok(); ++index) {
         StoreSubnode child;
@@ -333,8 +361,10 @@ class JournalBlocks final : public StoreBlockSource {
 // is authoritative, including for equal-length CRC collisions. Payloads stay in the journal.
 class SharingIndex {
   public:
-    SharingIndex(const StagingJournal& journal, JournalBlocks& blocks, uint32_t capacity)
-        : journal_(journal), blocks_(blocks), capacity_(capacity), heads_(capacity, kEnd) {
+    SharingIndex(const StagingJournal& journal, JournalBlocks& blocks, uint32_t capacity,
+                 bool metadata_only)
+        : journal_(journal), blocks_(blocks), capacity_(capacity), metadata_only_(metadata_only),
+          heads_(capacity, kEnd) {
         entries_.reserve(capacity);
     }
 
@@ -345,9 +375,10 @@ class SharingIndex {
             if (slot >= refs.size())
                 return invalid("staged_plan.block_slot", slot, "local block slot is out of range");
             used[static_cast<size_t>(slot)] = true;
-            const bool single_value = node.data_blocks.size() == 1 &&
-                                      ltp::nid_type(node.nid) == ltp::kNidTypeLtp;
-            auto shared = select(refs[static_cast<size_t>(slot)], single_value);
+            bool eligible = !metadata_only_;
+            if constexpr (std::is_same_v<Node, StoreSubnode>)
+                eligible |= node.compatibility_metadata;
+            auto shared = select(refs[static_cast<size_t>(slot)], eligible);
             if (!shared.ok())
                 return shared.error();
             slot = shared.value();
@@ -395,9 +426,9 @@ class SharingIndex {
         return slot;
     }
 
-    Result<uint64_t> select(const StagedBlockRef& ref, bool single_value) {
+    Result<uint64_t> select(const StagedBlockRef& ref, bool eligible) {
         ++stats.block_references;
-        if (heads_.empty())
+        if (!eligible || heads_.empty())
             return append(ref);
         auto read = journal_.read_committed(ref.record, ref.offset, bytes_.data(), ref.size);
         if (!read.ok())
@@ -431,17 +462,7 @@ class SharingIndex {
         auto next = append(ref);
         if (!next.ok())
             return next.error();
-        uint32_t limit = capacity_;
-#ifdef OST2PST_EXPERIMENTAL_CONVERSATION_INDEX
-        // Folder tables arrive after all messages. Keep a bounded portion of
-        // the existing budget for small LTP values even after a large mailbox
-        // fills the ordinary cache. Byte comparison and cRef caps still apply.
-        if (!single_value || ref.size < 2048 || ref.size > 3580)
-            limit -= capacity_ / 16;
-#else
-        (void)single_value;
-#endif
-        if (entries_.size() < limit) {
+        if (entries_.size() < capacity_) {
             const auto index = static_cast<uint32_t>(entries_.size());
             entries_.push_back({next.value(), fingerprint, heads_[bucket], ref.size, 1});
             heads_[bucket] = index;
@@ -455,6 +476,7 @@ class SharingIndex {
     const StagingJournal& journal_;
     JournalBlocks& blocks_;
     uint32_t capacity_;
+    bool metadata_only_;
     std::vector<uint32_t> heads_;
     std::vector<Entry> entries_;
     std::array<uint8_t, ndb::kPstBlockMaxCb> bytes_{}, other_{};
@@ -537,7 +559,7 @@ Status stage_plan(StagingJournal& journal, const util::Sha256Digest& key, Staged
         return encoded.status;
     Encoder header;
     header.bytes.assign(kMagic.begin(), kMagic.end());
-    header.number(1, 4);
+    header.number(encoded.marked ? 2 : 1, 4);
     header.number(encoded.size(), 4);
     header.number(payload, 8);
     auto status = journal.begin(key, outcome);
@@ -594,7 +616,8 @@ Result<StagedPlan> read_staged_plan(const StagingJournal& journal, size_t record
         return invalid("staged_plan.magic", record, "unknown staged plan magic").error();
     }
     ByteView view(header.data(), header.size(), 0);
-    if (view.u32(8).value() != 1)
+    const auto version = view.u32(8).value();
+    if (version != 1 && version != 2)
         return invalid("staged_plan.version", record, "unsupported plan version").error();
     const uint64_t metadata_size = view.u32(12).value();
     const uint64_t payload = view.u64(16).value();
@@ -612,6 +635,7 @@ Result<StagedPlan> read_staged_plan(const StagingJournal& journal, size_t record
         workspace
             ? Decoder(std::make_shared<JournalRange>(journal, record, kHeaderBytes, metadata_size))
             : Decoder(ByteView(bytes.data(), bytes.size(), 0));
+    decoded.marked = version == 2;
     StagedPlan result;
     const uint32_t block_count = decoded.count();
     uint64_t offset = kHeaderBytes + metadata_size;
@@ -641,6 +665,8 @@ Result<StagedPlan> read_staged_plan(const StagingJournal& journal, size_t record
             return invalid("staged_plan.node", node.nid, "duplicate top-level NID").error();
         result.nodes.push_back(std::move(node));
     }
+    if (decoded.status.ok() && decoded.marked && !decoded.saw_marker)
+        return invalid("staged_plan.version", record, "missing v2 projection marker").error();
     const uint32_t rgnid_count = decoded.count(ndb::kRgnidCount);
     if (rgnid_count != 0 && rgnid_count != ndb::kRgnidCount) {
         return invalid("staged_plan.rgnid", rgnid_count,
@@ -736,7 +762,8 @@ Result<StoreImage> assemble_staged(const StagingJournal& journal, util::RandomAc
             sharing_entries /= 2;
     }
     if (sharing_entries)
-        sharing = std::make_unique<SharingIndex>(journal, blocks, sharing_entries);
+        sharing =
+            std::make_unique<SharingIndex>(journal, blocks, sharing_entries, options.metadata_only);
     std::vector<StoreNode> nodes;
     auto graph_memory = options.workspace
                             ? std::make_unique<util::MemoryReservation>(options.workspace->memory)

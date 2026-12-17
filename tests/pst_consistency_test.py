@@ -156,12 +156,19 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run([sys.argv[1], path, output], check=True)
     subprocess.run([sys.argv[1], "--verify", output], check=True)
     converted = output.read_bytes()
+    experimental = path.with_name("conversation-compat.pst")
+    subprocess.run([sys.argv[1], "--outlook-compatibility", path, experimental], check=True)
+    subprocess.run([sys.argv[1], "--verify", experimental], check=True)
+    compatible = experimental.read_bytes()
     blocks = leaf_blocks(original)
     for i, size in enumerate((22, 2042, 2047, 2052, 2712, 2712, 22, 3577, 3582)):
         index = bytearray([1, 1, 0xdb, *range(i + 3, i + 22)])
         for j in range(22, size, 5):
             index.extend([0, 0, j >> 8, j & 255, (j * 19) & 255])
         assert original.count(index) == 2 and index in converted
+        assert compatible.count(index) == (1 if size >= 2048 else 2), (i, size)
+        if 2048 <= size <= 3580:
+            assert converted.count(index) == 2
         if i not in (2, 5, 8):
             continue
         # Swap a bit in either copy while preserving the external block CRC.

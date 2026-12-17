@@ -9,7 +9,7 @@
 #include "ost2pst/ltp/layout.h"
 #include "ost2pst/ltp/prop_type.h"
 
-#include "internal/conversation_index.h"
+#include "internal/compatibility.h"
 #include "internal/put.h"
 
 namespace ost2pst::writer {
@@ -61,13 +61,17 @@ Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& lo
     std::vector<char> value_in_heap(sorted.size(), 0);
     std::vector<LocalSubnode> subnodes;
     for (size_t index = 0; index < sorted.size(); ++index) {
+        const auto tag = (uint32_t{sorted[index].prop_id} << 16) | sorted[index].prop_type;
+        const bool projected = internal::shared_projection(
+            sorted[index].compatibility_metadata, tag,
+            sorted[index].source ? sorted[index].source->size() : sorted[index].value.size());
         if (sorted[index].source) {
             auto nid = local_nids.take(ltp::kNidTypeLtp);
             if (!nid.ok())
                 return nid.error();
             value_hnid[index] = nid.value();
             value_in_subnode[index] = 1;
-            subnodes.push_back(LocalSubnode{nid.value(), {}, sorted[index].source});
+            subnodes.push_back(LocalSubnode{nid.value(), {}, sorted[index].source, projected});
             continue;
         }
         if (sorted[index].value_hnid.has_value()) {
@@ -104,16 +108,14 @@ Result<PcNode> build_pc(const std::vector<PcProperty>& properties, LocalNids& lo
                 ErrorKind::kBadField, "PC.dwValueHnid", sorted[index].prop_id, 0,
                 "a variable-size value needs a heap allocation, which cannot be empty");
         }
-        const auto tag = (uint32_t{sorted[index].prop_id} << 16) | sorted[index].prop_type;
-        if (sorted[index].value.size() > ltp::kPcHeapValueMax ||
-            (message_child_bytes && internal::separate_index(tag, sorted[index].value.size()))) {
+        if (sorted[index].value.size() > ltp::kPcHeapValueMax || projected) {
             Result<uint32_t> nid = local_nids.take(ltp::kNidTypeLtp);
             if (!nid.ok()) {
                 return nid.error();
             }
             value_hnid[index] = nid.value();
             value_in_subnode[index] = 1;
-            subnodes.push_back(LocalSubnode{nid.value(), sorted[index].value});
+            subnodes.push_back(LocalSubnode{nid.value(), sorted[index].value, {}, projected});
             continue;
         }
         value_in_heap[index] = 1;

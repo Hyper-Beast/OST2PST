@@ -110,6 +110,21 @@ unless the new version explicitly supports that predecessor's recovery files (se
 The portable packaging script refuses an existing folder/ZIP. For the Store MSIX, see the
 [Store build instructions on GitHub](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md). See also the [privacy policy](PRIVACY.md).
 
+## Outlook compatibility mode in 1.2.5.0
+
+**Leave this option off if your converted PST works normally.** Try it only if Outlook has
+trouble opening or browsing a generated PST or SCANPST reports structural errors. Keep the
+original OST and choose a fresh destination. On the destination page, select **Outlook
+compatibility mode (experimental)** and confirm. The next conversion defaults to off.
+
+This changes storage for large conversation indexes and projected Unicode attachment names
+and MIME types. It can introduce other compatibility issues and increase file size because
+ordinary payload blocks are written separately. Test a copy before relying on the result.
+
+For a full CLI conversion add `--outlook-compatibility`. Repeat the flag with `--resume` for
+that run. Changing modes requires a new output path. The aggregate report records
+`outlook_compatibility`. A successful internal verification still requires separate Outlook testing.
+
 ## CLI usage
 
 Use an immutable OST copy, or close Outlook before copying it. The output parent directory must exist.
@@ -170,7 +185,8 @@ structures. For Unicode 512-byte PST files it also checks allocation against ind
 and pages, the free-byte total, block reference counts and the normal and associated contents
 rows against message IDs, parents, flags, projected sizes and conversation indexes
 when that column exists. It compares hierarchy rows
-with child folder properties such as names, classes and counts. Full conversion also checks
+with child folder properties such as names, classes and counts. For top-level messages it
+checks attachment row IDs and projected Unicode filenames and MIME types. Full conversion also checks
 the fresh layout and attachment metadata before publication. These checks do not compare all
 source content or prove Outlook compatibility.
 

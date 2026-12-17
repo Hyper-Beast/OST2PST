@@ -3,10 +3,16 @@
 #include <string_view>
 #include <array>
 namespace ost2pst::gui {
-enum class Text { low_space, space_query, more, app, language, language_name, source, destination, conversion, result, source_title, destination_title, conversion_title, source_label, source_intro, drop_title, choose_file, change_file, mailarchive_promo, destination_label, browse, path_hint, open_link_error, next, back, start, stop, stopping, close, another, resume, details, report, folder, complete, incomplete, failed, stopped, processed, normal, fai, skipped, elapsed, count, phase_identity, phase_index, phase_items, phase_folders, phase_assembly, phase_verification, phase_publication, phase_published, invalid_source, invalid_destination, collision, recovery, retained, incomplete_note, confirm_close, worker_missing, protocol_error, unsupported, input_error, operation_error, truncated, copy, step, open_error, size, folders, kSize };
+enum class Text { compatibility, compat_hint, compat_title, compat_warning, keep_off, enable_compat, low_space, space_query, more, app, language, language_name, source, destination, conversion, result, source_title, destination_title, conversion_title, source_label, source_intro, drop_title, choose_file, change_file, mailarchive_promo, destination_label, browse, path_hint, open_link_error, next, back, start, stop, stopping, close, another, resume, details, report, folder, complete, incomplete, failed, stopped, processed, normal, fai, skipped, elapsed, count, phase_identity, phase_index, phase_items, phase_folders, phase_assembly, phase_verification, phase_publication, phase_published, invalid_source, invalid_destination, collision, recovery, retained, incomplete_note, confirm_close, worker_missing, protocol_error, unsupported, input_error, operation_error, truncated, copy, step, open_error, size, folders, kSize };
 struct Catalog { std::string_view locale; std::array<std::wstring_view, static_cast<size_t>(Text::kSize)> strings; };
 inline constexpr Catalog kCatalogs[] = {
     {"en", {
+        L"Outlook compatibility mode (experimental)",
+        L"Leave off unless Outlook has trouble opening the generated PST or SCANPST reports structural errors.",
+        L"Enable experimental compatibility mode?",
+        L"If the PST created with default settings works normally, leave this option off.\n\nThis changes how some message and attachment properties are stored and may cause other compatibility problems. Keep your original OST and choose a new PST. To resume, use the same mode.",
+        L"Keep off",
+        L"Enable mode",
         L"The temporary files and new PST may need {0}. This drive has {1} available. Continue on this drive?",
         L"Cannot check free space. Choose an accessible destination.",
         L"More",
@@ -79,6 +85,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"Folders",
     }},
     {"zh-Hans", {
+        L"Outlook \u517c\u5bb9\u6a21\u5f0f\uff08\u5b9e\u9a8c\u6027\uff09",
+        L"\u6b63\u5e38\u60c5\u51b5\u4e0b\u8bf7\u4fdd\u6301\u5173\u95ed\u3002\u4ec5\u5f53 Outlook \u6253\u5f00\u751f\u6210\u7684 PST \u51fa\u9519\u6216 SCANPST \u62a5\u544a\u7ed3\u6784\u5f02\u5e38\u65f6\u4f7f\u7528\u3002",
+        L"\u786e\u5b9a\u542f\u7528\u5b9e\u9a8c\u6027\u517c\u5bb9\u6a21\u5f0f\uff1f",
+        L"\u5982\u679c\u9ed8\u8ba4\u6a21\u5f0f\u751f\u6210\u7684 PST \u80fd\u6b63\u5e38\u4f7f\u7528\uff0c\u5efa\u8bae\u4fdd\u6301\u6b64\u9009\u9879\u5173\u95ed\u3002\n\n\u6b64\u6a21\u5f0f\u4f1a\u6539\u53d8\u90e8\u5206\u90ae\u4ef6\u548c\u9644\u4ef6\u5c5e\u6027\u7684\u5b58\u50a8\u65b9\u5f0f\uff0c\u53ef\u80fd\u5f15\u53d1\u5176\u4ed6\u517c\u5bb9\u6027\u95ee\u9898\u3002\u8bf7\u4fdd\u7559\u539f\u59cb OST\uff0c\u53e6\u5b58\u4e3a\u65b0\u7684 PST\u3002\u7eed\u8f6c\u65f6\u9700\u4f7f\u7528\u76f8\u540c\u6a21\u5f0f\u3002",
+        L"\u4fdd\u6301\u5173\u95ed",
+        L"\u786e\u8ba4\u542f\u7528",
         L"\u4e34\u65f6\u6587\u4ef6\u548c\u65b0 PST \u9884\u8ba1\u5171\u9700 {0}\uff0c\u76ee\u6807\u76d8\u53ef\u7528 {1}\u3002\u4ecd\u8981\u5728\u6b64\u78c1\u76d8\u8f6c\u6362\u5417\uff1f",
         L"\u65e0\u6cd5\u67e5\u8be2\u53ef\u7528\u7a7a\u95f4\uff0c\u8bf7\u9009\u62e9\u53ef\u8bbf\u95ee\u7684\u76ee\u6807\u4f4d\u7f6e\u3002",
         L"\u66f4\u591a",
@@ -151,6 +163,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"\u6587\u4ef6\u5939",
     }},
     {"zh-Hant", {
+        L"Outlook \u76f8\u5bb9\u6a21\u5f0f\uff08\u5be6\u9a57\u6027\uff09",
+        L"\u4e00\u822c\u60c5\u6cc1\u4e0b\u8acb\u4fdd\u6301\u95dc\u9589\u3002\u50c5\u5728 Outlook \u958b\u555f\u7522\u751f\u7684 PST \u6642\u51fa\u932f\u6216 SCANPST \u56de\u5831\u7d50\u69cb\u7570\u5e38\u6642\u4f7f\u7528\u3002",
+        L"\u78ba\u5b9a\u8981\u555f\u7528\u5be6\u9a57\u6027\u76f8\u5bb9\u6a21\u5f0f\u55ce\uff1f",
+        L"\u82e5\u9810\u8a2d\u6a21\u5f0f\u7522\u751f\u7684 PST \u53ef\u6b63\u5e38\u4f7f\u7528\uff0c\u5efa\u8b70\u4fdd\u6301\u95dc\u9589\u3002\n\n\u6b64\u6a21\u5f0f\u6703\u8b8a\u66f4\u90e8\u5206\u90f5\u4ef6\u53ca\u9644\u4ef6\u5c6c\u6027\u7684\u5132\u5b58\u65b9\u5f0f\uff0c\u53ef\u80fd\u9020\u6210\u5176\u4ed6\u76f8\u5bb9\u6027\u554f\u984c\u3002\u8acb\u4fdd\u7559\u539f\u59cb OST\uff0c\u53e6\u5b58\u70ba\u65b0\u7684 PST\u3002\u7e8c\u8f49\u6642\u9700\u4f7f\u7528\u76f8\u540c\u6a21\u5f0f\u3002",
+        L"\u4fdd\u6301\u95dc\u9589",
+        L"\u78ba\u8a8d\u555f\u7528",
         L"\u66ab\u5b58\u6a94\u8207\u65b0 PST \u9810\u4f30\u5171\u9700 {0}\uff0c\u76ee\u7684\u78c1\u789f\u53ef\u7528 {1}\u3002\u4ecd\u8981\u5728\u6b64\u78c1\u789f\u8f49\u63db\u55ce\uff1f",
         L"\u7121\u6cd5\u67e5\u8a62\u53ef\u7528\u7a7a\u9593\uff0c\u8acb\u9078\u64c7\u53ef\u5b58\u53d6\u7684\u76ee\u7684\u5730\u3002",
         L"\u66f4\u591a",
@@ -223,6 +241,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"\u8cc7\u6599\u593e",
     }},
     {"ja", {
+        L"Outlook \u4e92\u63db\u30e2\u30fc\u30c9\uff08\u8a66\u9a13\u7684\uff09",
+        L"\u901a\u5e38\u306f\u30aa\u30d5\u306e\u307e\u307e\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u51fa\u529b\u3057\u305f PST \u3092 Outlook \u3067\u958b\u3051\u306a\u3044\u5834\u5408\u3084 SCANPST \u304c\u69cb\u9020\u30a8\u30e9\u30fc\u3092\u5831\u544a\u3057\u305f\u5834\u5408\u306b\u306e\u307f\u4f7f\u7528\u3057\u307e\u3059\u3002",
+        L"\u8a66\u9a13\u7684\u306a\u4e92\u63db\u30e2\u30fc\u30c9\u3092\u6709\u52b9\u306b\u3057\u307e\u3059\u304b\uff1f",
+        L"\u65e2\u5b9a\u306e\u8a2d\u5b9a\u3067\u4f5c\u6210\u3057\u305f PST \u304c\u6b63\u5e38\u306b\u4f7f\u3048\u308b\u5834\u5408\u306f\u3001\u30aa\u30d5\u306e\u307e\u307e\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002\n\n\u30e1\u30fc\u30eb\u3068\u6dfb\u4ed8\u30d5\u30a1\u30a4\u30eb\u306e\u4e00\u90e8\u306e\u30d7\u30ed\u30d1\u30c6\u30a3\u306e\u4fdd\u5b58\u65b9\u6cd5\u304c\u5909\u308f\u308a\u3001\u5225\u306e\u4e92\u63db\u6027\u306e\u554f\u984c\u304c\u751f\u3058\u308b\u53ef\u80fd\u6027\u304c\u3042\u308a\u307e\u3059\u3002\u5143\u306e OST \u306f\u4fdd\u7ba1\u3057\u3001\u65b0\u3057\u3044 PST \u306b\u4fdd\u5b58\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u958b\u6642\u306f\u540c\u3058\u30e2\u30fc\u30c9\u3092\u9078\u3093\u3067\u304f\u3060\u3055\u3044\u3002",
+        L"\u30aa\u30d5\u306e\u307e\u307e",
+        L"\u6709\u52b9\u306b\u3059\u308b",
         L"\u4e00\u6642\u30d5\u30a1\u30a4\u30eb\u3068\u65b0\u3057\u3044 PST \u306b\u306f\u7d04 {0} \u5fc5\u8981\u3067\u3059\u3002\u7a7a\u304d\u5bb9\u91cf\u306f {1} \u3067\u3059\u3002\u3053\u306e\u30c9\u30e9\u30a4\u30d6\u3067\u7d9a\u884c\u3057\u307e\u3059\u304b\uff1f",
         L"\u7a7a\u304d\u5bb9\u91cf\u3092\u78ba\u8a8d\u3067\u304d\u307e\u305b\u3093\u3002\u30a2\u30af\u30bb\u30b9\u53ef\u80fd\u306a\u4fdd\u5b58\u5148\u3092\u9078\u3093\u3067\u304f\u3060\u3055\u3044\u3002",
         L"\u305d\u306e\u4ed6",
@@ -295,6 +319,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"\u30d5\u30a9\u30eb\u30c0\u30fc",
     }},
     {"fr", {
+        L"Mode de compatibilit\u00e9 Outlook (exp\u00e9rimental)",
+        L"Laissez ce mode d\u00e9sactiv\u00e9 sauf si Outlook ne peut pas ouvrir le PST cr\u00e9\u00e9 ou si SCANPST signale des erreurs de structure.",
+        L"Activer le mode de compatibilit\u00e9 exp\u00e9rimental ?",
+        L"Si le PST cr\u00e9\u00e9 par d\u00e9faut fonctionne, laissez cette option d\u00e9sactiv\u00e9e.\n\nCe mode modifie le stockage de certaines propri\u00e9t\u00e9s des messages et pi\u00e8ces jointes et peut entra\u00eener d\u2019autres probl\u00e8mes de compatibilit\u00e9. Conservez l\u2019OST original et cr\u00e9ez un nouveau PST. Reprenez avec le m\u00eame mode.",
+        L"Laisser d\u00e9sactiv\u00e9",
+        L"Activer",
         L"Les fichiers temporaires et le nouveau PST peuvent n\u00e9cessiter {0}. Ce lecteur dispose de {1}. Continuer sur ce lecteur ?",
         L"Impossible de v\u00e9rifier l\u2019espace libre. Choisissez une destination accessible.",
         L"Plus",
@@ -367,6 +397,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"Dossiers",
     }},
     {"it", {
+        L"Modalit\u00e0 compatibilit\u00e0 Outlook (sperimentale)",
+        L"Lascia disattivata questa opzione, salvo errori di apertura del PST creato in Outlook o errori strutturali segnalati da SCANPST.",
+        L"Attivare la modalit\u00e0 di compatibilit\u00e0 sperimentale?",
+        L"Se il PST creato con le impostazioni predefinite funziona, lascia disattivata questa opzione.\n\nLa modalit\u00e0 cambia come vengono archiviate alcune propriet\u00e0 di messaggi e allegati e pu\u00f2 causare altri problemi di compatibilit\u00e0. Conserva l\u2019OST originale e crea un nuovo PST. Riprendi con la stessa modalit\u00e0.",
+        L"Lascia disattivata",
+        L"Attiva",
         L"I file temporanei e il nuovo PST potrebbero richiedere {0}. Su questa unit\u00e0 sono disponibili {1}. Continuare su questa unit\u00e0?",
         L"Impossibile verificare lo spazio libero. Scegli una destinazione accessibile.",
         L"Altro",
@@ -439,6 +475,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"Cartelle",
     }},
     {"es", {
+        L"Modo de compatibilidad con Outlook (experimental)",
+        L"D\u00e9jalo desactivado salvo si Outlook no puede abrir el PST generado o si SCANPST detecta errores de estructura.",
+        L"\u00bfActivar el modo de compatibilidad experimental?",
+        L"Si el PST creado con los ajustes predeterminados funciona, deja esta opci\u00f3n desactivada.\n\nEste modo cambia c\u00f3mo se guardan algunas propiedades de mensajes y adjuntos y puede causar otros problemas de compatibilidad. Conserva el OST original y crea un PST nuevo. Usa el mismo modo al reanudar.",
+        L"Mantener desactivado",
+        L"Activar",
         L"Los archivos temporales y el nuevo PST pueden necesitar {0}. Hay {1} disponibles. \u00bfContinuar en esta unidad?",
         L"No se puede comprobar el espacio libre. Elige un destino accesible.",
         L"M\u00e1s",
@@ -511,6 +553,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"Carpetas",
     }},
     {"de", {
+        L"Outlook-Kompatibilit\u00e4tsmodus (experimentell)",
+        L"Nur aktivieren, wenn Outlook die erstellte PST nicht \u00f6ffnen kann oder SCANPST Strukturfehler meldet.",
+        L"Experimentellen Kompatibilit\u00e4tsmodus aktivieren?",
+        L"Wenn die mit den Standardeinstellungen erstellte PST funktioniert, lassen Sie diese Option deaktiviert.\n\nEinige Nachrichten- und Anlageneigenschaften werden anders gespeichert. Das kann weitere Kompatibilit\u00e4tsprobleme verursachen. Behalten Sie die urspr\u00fcngliche OST und erstellen Sie eine neue PST. Verwenden Sie beim Fortsetzen denselben Modus.",
+        L"Deaktiviert lassen",
+        L"Aktivieren",
         L"Die tempor\u00e4ren Dateien und die neue PST ben\u00f6tigen voraussichtlich {0}. Auf diesem Laufwerk sind {1} frei. Trotzdem fortfahren?",
         L"Der freie Speicherplatz l\u00e4sst sich nicht pr\u00fcfen. W\u00e4hlen Sie ein erreichbares Ziel.",
         L"Mehr",
@@ -583,6 +631,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"Ordner",
     }},
     {"ko", {
+        L"Outlook \ud638\ud658 \ubaa8\ub4dc(\uc2e4\ud5d8\uc801)",
+        L"\uae30\ubcf8\uc801\uc73c\ub85c \uaebc \ub450\uc138\uc694. \uc0dd\uc131\ud55c PST\ub97c Outlook\uc5d0\uc11c \uc5f4 \ub54c \uc624\ub958\uac00 \ubc1c\uc0dd\ud558\uac70\ub098 SCANPST\uc5d0\uc11c \uad6c\uc870 \uc624\ub958\ub97c \ubcf4\uace0\ud55c \uacbd\uc6b0\uc5d0\ub9cc \uc0ac\uc6a9\ud558\uc138\uc694.",
+        L"\uc2e4\ud5d8\uc801 \ud638\ud658 \ubaa8\ub4dc\ub97c \ucf1c\uc2dc\uaca0\uc2b5\ub2c8\uae4c?",
+        L"\uae30\ubcf8 \uc124\uc815\uc73c\ub85c \ub9cc\ub4e0 PST\uac00 \uc815\uc0c1\uc801\uc73c\ub85c \uc791\ub3d9\ud558\uba74 \uc774 \uc635\uc158\uc744 \uaebc \ub450\uc138\uc694.\n\n\uc77c\ubd80 \uba54\uc77c \ubc0f \ucca8\ubd80 \ud30c\uc77c \uc18d\uc131\uc758 \uc800\uc7a5 \ubc29\uc2dd\uc774 \ub2ec\ub77c\uc838 \ub2e4\ub978 \ud638\ud658\uc131 \ubb38\uc81c\uac00 \uc0dd\uae38 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \uc6d0\ubcf8 OST\ub97c \ubcf4\uad00\ud558\uace0 \uc0c8 PST\ub85c \uc800\uc7a5\ud558\uc138\uc694. \uc7ac\uac1c\ud560 \ub54c\ub294 \uac19\uc740 \ubaa8\ub4dc\ub97c \uc0ac\uc6a9\ud558\uc138\uc694.",
+        L"\uaebc \ub450\uae30",
+        L"\ucf1c\uae30",
         L"\uc784\uc2dc \ud30c\uc77c\uacfc \uc0c8 PST\uc5d0 \uc57d {0}\uc774 \ud544\uc694\ud569\ub2c8\ub2e4. \uc774 \ub4dc\ub77c\uc774\ube0c\uc758 \uc5ec\uc720 \uacf5\uac04\uc740 {1}\uc785\ub2c8\ub2e4. \uacc4\uc18d\ud558\uc2dc\uaca0\uc2b5\ub2c8\uae4c?",
         L"\uc5ec\uc720 \uacf5\uac04\uc744 \ud655\uc778\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \uc811\uadfc \uac00\ub2a5\ud55c \ub300\uc0c1\uc744 \uc120\ud0dd\ud558\uc138\uc694.",
         L"\ub354 \ubcf4\uae30",
@@ -655,6 +709,12 @@ inline constexpr Catalog kCatalogs[] = {
         L"\ud3f4\ub354",
     }},
     {"pt-BR", {
+        L"Modo de compatibilidade com o Outlook (experimental)",
+        L"Mantenha desativado, a menos que o Outlook tenha problemas ao abrir o PST gerado ou o SCANPST indique erros de estrutura.",
+        L"Ativar o modo de compatibilidade experimental?",
+        L"Se o PST criado com as configura\u00e7\u00f5es padr\u00e3o funcionar, mantenha esta op\u00e7\u00e3o desativada.\n\nO modo altera o armazenamento de algumas propriedades de mensagens e anexos e pode causar outros problemas de compatibilidade. Guarde o OST original e crie outro PST. Retome no mesmo modo.",
+        L"Manter desativado",
+        L"Ativar",
         L"Os arquivos tempor\u00e1rios e o novo PST podem precisar de {0}. H\u00e1 {1} dispon\u00edveis nesta unidade. Continuar nesta unidade?",
         L"N\u00e3o foi poss\u00edvel verificar o espa\u00e7o livre. Escolha um destino acess\u00edvel.",
         L"Mais",

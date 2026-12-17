@@ -37,5 +37,6 @@ struct FullConversionHooks {
     std::function<util::Status(uint64_t, util::ByteView)> before_candidate_write;
 };
 int run_full(const std::wstring& input, const std::wstring& output, bool resume,
-             const FullConversionHooks& hooks = {}, bool events_json = false, bool allow_low_space = false);
+             const FullConversionHooks& hooks = {}, bool events_json = false,
+             bool allow_low_space = false, bool outlook_compatibility = false);
 } // namespace ost2pst::cli
