@@ -20,6 +20,9 @@ enum ControlId {
     kGithub,
     kMailArchivePro,
     kCompatibility,
+    kProStore,
+    kProAuthor,
+    kProDescription,
     kFirstLanguage = 1000
 };
 class Wizard {
@@ -39,6 +42,8 @@ class Wizard {
          resume_ = nullptr, heading_ = nullptr, label_ = nullptr, note_ = nullptr, phase_ = nullptr,
          progress_ = nullptr, processed_ = nullptr, elapsed_ = nullptr, location_ = nullptr,
          more_ = nullptr, mailarchive_pro_ = nullptr, intro_ = nullptr;
+    HWND pro_store_ = nullptr, pro_author_ = nullptr, pro_description_ = nullptr;
+    RECT promo_box_{}, author_box_{};
     HWND compatibility_ = nullptr, compatibility_hint_ = nullptr;
     bool outlook_compatibility_ = false;
     HWND stat_labels_[3]{}, stat_values_[3]{};
@@ -55,7 +60,7 @@ class Wizard {
     bool progress_marquee_ = false;
     int progress_position_ = -1;
     std::wstring source_, output_;
-    std::wstring picked_path_, picked_size_;
+    std::wstring picked_size_;
     Snapshot snapshot_;
     Text note_key_ = Text::kSize;
     std::chrono::steady_clock::time_point started_;
@@ -65,6 +70,8 @@ class Wizard {
     void build_controls();
     void fonts();
     void layout();
+    void layout_promo(int width, int top, int height);
+    void draw_promo(HDC dc);
     void page(bool focus = true);
     void render_state();
     void render_progress(bool items, int position = 0);

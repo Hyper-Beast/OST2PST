@@ -23,7 +23,7 @@ MakeAppx validates and packages the allowlisted release files. The script checks
 ## Prepare the submission
 
 1. In Partner Center → Apps and games → OST2PST → Start submission → Packages, upload the **.msix**. Check the identity and the detected architecture and languages. For `runFullTrust`, use the explanation in [reviewer-notes.txt](reviewer-notes.txt).
-2. Choose **Free**, select the intended markets, complete the age-rating questionnaire and the required disclosures. All four wizard pages promote the publisher's separate MailArchive Pro app and link directly to its Microsoft Store listing.
+2. Choose **Free**, select the intended markets, complete the age-rating questionnaire and the required disclosures. All four wizard pages promote the publisher's separate MailArchive Pro app with links to its website and Microsoft Store listing. The Store link includes a fixed campaign ID.
 3. Use the descriptions in [listings.md](listings.md) and actual screenshots from each supported language. Desktop screenshots must be PNG, at least 1366 × 768 in landscape. Use screenshots of synthetic data only.
 4. In Properties, answer **Yes** to accessing personal information: the converter reads local messages and recipient data. Choose **Provide privacy policy text** and paste the policy from [PRIVACY.md](../PRIVACY.md). Alternatively, choose the URL option and supply a publicly readable copy; check it while signed out first.
 5. Give the reviewer [the test instructions](reviewer-notes.txt) and a working, public download link for the synthetic sample, or attach it if the submission interface permits. To regenerate only the test input, run the following **in a new, empty review directory** using the built fixture builder:

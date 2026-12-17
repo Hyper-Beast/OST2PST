@@ -19,7 +19,10 @@ constexpr COLORREF kBackground = RGB(245, 247, 251), kInk = RGB(27, 40, 60),
                    kMuted = RGB(76, 92, 115), kAccent = RGB(39, 83, 194),
                    kLine = RGB(214, 222, 234), kTint = RGB(240, 245, 255);
 constexpr wchar_t kGithubUrl[] = L"https://github.com/Hyper-Beast/OST2PST";
-constexpr wchar_t kMailArchiveProUrl[] = L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG";
+constexpr wchar_t kMailArchiveProUrl[] = L"https://mailarchivepro.kirin.work/";
+constexpr wchar_t kProStoreUrl[] =
+    L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app";
+constexpr COLORREF kPromoFill = RGB(245, 248, 252), kBadgeFill = RGB(232, 239, 251);
 constexpr COLORREF kMetricFill = RGB(247, 249, 253);
 constexpr int kMoreWidth = 88;
 int content_y(int height, int offset) {
@@ -239,7 +242,9 @@ void Wizard::fonts() {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(body_font_), FALSE);
     if (heading_)
         SendMessageW(heading_, WM_SETFONT, reinterpret_cast<WPARAM>(title_font_), FALSE);
-    SendMessageW(mailarchive_pro_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
+    SendMessageW(mailarchive_pro_, WM_SETFONT, reinterpret_cast<WPARAM>(emphasis_font_), FALSE);
+    for (auto child : {pro_author_, pro_description_})
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     SendMessageW(compatibility_hint_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     for (auto h : stat_labels_)
         if (h)
@@ -261,6 +266,7 @@ void Wizard::build_controls() {
     browse_ = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, kBrowse);
     path_ = control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kPath, WS_EX_CLIENTEDGE);
     SendMessageW(path_, EM_SETLIMITTEXT, 32760, 0);
+    SendMessageW(path_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(px(8), px(8)));
     location_ = control(L"STATIC", L"", SS_PATHELLIPSIS);
     note_ = control(L"STATIC", L"", SS_LEFT);
     compatibility_ = control(L"BUTTON", L"", WS_TABSTOP | BS_CHECKBOX, kCompatibility);
@@ -288,10 +294,46 @@ void Wizard::build_controls() {
     more_ = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, kMore);
     INITCOMMONCONTROLSEX links{sizeof(links), ICC_LINK_CLASS};
     InitCommonControlsEx(&links);
-    mailarchive_pro_ =
-        control(WC_LINK, L"", WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX, kMailArchivePro);
+    constexpr DWORD link_style = WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX;
+    mailarchive_pro_ = control(WC_LINK, link_start(kMailArchiveProUrl) + L"MailArchive Pro</a>",
+                               link_style, kMailArchivePro);
+    pro_author_ = control(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, kProAuthor);
+    pro_description_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kProDescription);
+    pro_store_ = control(WC_LINK, L"", link_style, kProStore);
     fonts();
     DragAcceptFiles(window_, TRUE);
+}
+void Wizard::layout_promo(int width, int top, int height) {
+    promo_box_ = {px(64), px(top), px(width - 64), px(top + height)};
+    HDC dc = GetDC(window_);
+    auto old = SelectObject(dc, small_font_);
+    const auto author = strings_.get(Text::pro_author);
+    SIZE badge{};
+    GetTextExtentPoint32W(dc, author.c_str(), static_cast<int>(author.size()), &badge);
+    const auto link_size = [&](HWND link) {
+        SIZE size{};
+        SendMessageW(link, LM_GETIDEALSIZE, px(600), reinterpret_cast<LPARAM>(&size));
+        return size;
+    };
+    const auto site = link_size(mailarchive_pro_), store = link_size(pro_store_);
+    const int x = promo_box_.left + px(52);
+    const int right = promo_box_.right - px(18) - store.cx;
+    const int mid = (promo_box_.top + promo_box_.bottom) / 2;
+    const int available = right - px(16) - x;
+    RECT desc{0, 0, available, 0};
+    auto copy = strings_.get(Text::pro_description);
+    DrawTextW(dc, copy.c_str(), -1, &desc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(window_, dc);
+    const int line = std::max(site.cy, badge.cy + px(4));
+    const int y = mid - (line + px(3) + desc.bottom) / 2;
+    MoveWindow(mailarchive_pro_, x, y + (line - site.cy) / 2, site.cx + px(3), site.cy, TRUE);
+    const int left = x + site.cx + px(12);
+    author_box_ = {left, y, left + badge.cx + px(18), y + line};
+    MoveWindow(pro_author_, left + px(8), y + (line - badge.cy) / 2, badge.cx + px(2), badge.cy,
+               TRUE);
+    MoveWindow(pro_description_, x, y + line + px(3), available, desc.bottom, TRUE);
+    MoveWindow(pro_store_, right, mid - store.cy / 2, store.cx + px(3), store.cy, TRUE);
 }
 void Wizard::layout() {
     RECT r;
@@ -310,19 +352,14 @@ void Wizard::layout() {
     place(heading_, left + heading_inset, y(22), content - heading_inset, 44);
     place(intro_, left, y(82), content, 24);
     const int browse_width = 160;
-    // Keep a shared store-link area above the action footer on every page.
-    const int promo_y = height - 138;
-    place(mailarchive_pro_, left, promo_y, content, 44);
+    const int promo_height = compact ? 66 : 74;
+    const int promo_y = height - 88 - (compact ? 12 : 18) - promo_height;
+    layout_promo(width, promo_y, promo_height);
     if (step_ == 0) {
-        const int path_height = compact ? 30 : 36;
-        const int path_y = std::min(y(282), promo_y - 36 - path_height);
-        const int label_y = std::min(y(250), path_y - 26);
-        place(browse_, left, y(116), content, std::min(compact ? 86 : 110, label_y - y(116) - 10));
-        place(label_, left, label_y, content, 24);
-        place(path_, left, path_y, content, path_height);
-        place(note_, left, path_y + path_height + 4, content, 22);
-        SendMessageW(path_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
-                     MAKELPARAM(px(8), px(8)));
+        const int picker_y = y(120);
+        const int picker_height = std::min(156, promo_y - picker_y - 48);
+        place(browse_, left, picker_y, content, picker_height);
+        place(note_, left, picker_y + picker_height + 6, content, 40);
     } else {
         const int path_y = y(108) + 26;
         const int check_y = path_y + (compact ? 42 : 54);
@@ -339,7 +376,7 @@ void Wizard::layout() {
     place(phase_, left, y(97), content, 28);
     place(progress_, left, y(141), content, 8);
     place(processed_, left, y(166), content, 24);
-    place(elapsed_, left, y(308), content, 26);
+    place(elapsed_, left, std::min(y(308), promo_y - 30), content, 26);
     for (int i = 0; i < 3; ++i) {
         const RECT box = metric_box(width, height, step_, i);
         const int x = box.left + 16, cx = box.right - x - 12;
@@ -386,9 +423,11 @@ void Wizard::page(bool focus) {
     show(more_, true);
     show(intro_, step_ == 0);
     caption(intro_, strings_.get(Text::source_intro));
-    show(mailarchive_pro_, true);
-    caption(mailarchive_pro_,
-            strings_.format(Text::mailarchive_promo, link_start(kMailArchiveProUrl), L"</a>"));
+    for (auto child : {mailarchive_pro_, pro_author_, pro_description_, pro_store_})
+        show(child, true);
+    caption(pro_author_, strings_.get(Text::pro_author));
+    caption(pro_description_, strings_.get(Text::pro_description));
+    caption(pro_store_, link_start(kProStoreUrl) + strings_.get(Text::pro_store) + L" ↗</a>");
     caption(more_, strings_.get(Text::more) + L" ▾");
     for (const auto& pair : {std::pair{back_, Text::back},
                              {close_, Text::close},
@@ -401,9 +440,9 @@ void Wizard::page(bool focus) {
         caption(stat_labels_[i], strings_.get(i == 0   ? Text::normal
                                               : i == 1 ? Text::fai
                                                        : Text::skipped));
-    show(path_, step_ < 2);
+    show(path_, step_ == 1);
     show(browse_, step_ < 2);
-    show(label_, step_ < 2);
+    show(label_, step_ == 1);
     show(location_, step_ == 1 || step_ == 3);
     show(back_, step_ == 1);
     show(compatibility_, step_ == 1);
@@ -432,10 +471,10 @@ void Wizard::page(bool focus) {
     show(note_, step_ != 2);
     if (step_ < 2) {
         caption(heading_, strings_.get(step_ == 0 ? Text::source_title : Text::destination_title));
-        caption(label_, strings_.get(step_ == 0 ? Text::source_label : Text::destination_label));
-        caption(path_, step_ == 0 ? source_ : output_);
-        const auto hint = step_ == 0 ? strings_.get(Text::path_hint) : std::wstring{};
-        SendMessageW(path_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hint.c_str()));
+        if (step_ == 1) {
+            caption(label_, strings_.get(Text::destination_label));
+            caption(path_, output_);
+        }
         caption(browse_, strings_.get(step_ == 1 ? Text::browse
                                                  : (source_.empty() ? Text::choose_file
                                                                     : Text::change_file)));
@@ -451,7 +490,7 @@ void Wizard::page(bool focus) {
                                       : Text::another));
     if (step_ == 1 && exists(output_ + L".work"))
         set_note(Text::recovery);
-    EnableWindow(primary_, !stopping_ && (step_ != 0 || GetWindowTextLengthW(path_) != 0));
+    EnableWindow(primary_, !stopping_ && (step_ != 0 || !source_.empty()));
     EnableWindow(close_, !closing_);
     if (step_ == 2)
         caption(heading_, strings_.get(Text::conversion_title));
@@ -509,9 +548,7 @@ void Wizard::show_more() {
 void Wizard::change_language(size_t index) {
     if (index >= std::size(kCatalogs))
         return;
-    if (step_ == 0)
-        source_ = text(path_);
-    else if (step_ == 1)
+    if (step_ == 1)
         output_ = text(path_);
     const auto note = note_key_;
     strings_ = Strings({from_utf8(std::string(kCatalogs[index].locale))});
@@ -527,7 +564,6 @@ void Wizard::set_note(Text t) {
     caption(note_, strings_.get(t));
 }
 bool Wizard::validate_source() {
-    source_ = absolute(text(path_));
     DWORD attr = GetFileAttributesW(source_.c_str());
     if (source_.empty() || attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
         set_note(Text::invalid_source);
@@ -578,15 +614,21 @@ bool Wizard::validate_destination(bool& resume) {
     return true;
 }
 void Wizard::select_source(const std::wstring& path) {
-    // Only probe a file explicitly picked/dropped, never probe disk per keystroke.
-    picked_path_ = path;
+    const auto selected = absolute(path);
+    if (selected != source_)
+        output_.clear();
+    source_ = selected;
     WIN32_FILE_ATTRIBUTE_DATA data{};
     picked_size_.clear();
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) &&
         !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
         picked_size_ = byte_size((uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow);
-    caption(path_, path);
-    SetFocus(primary_);
+    caption(note_, L"");
+    note_key_ = Text::kSize;
+    caption(browse_, strings_.get(source_.empty() ? Text::choose_file : Text::change_file));
+    InvalidateRect(browse_, nullptr, TRUE);
+    EnableWindow(primary_, !source_.empty());
+    SetFocus(source_.empty() ? browse_ : primary_);
 }
 void Wizard::browse() {
     IFileDialog* dialog = nullptr;
@@ -808,7 +850,6 @@ void Wizard::command(int id) {
             source_.clear();
             output_.clear();
             outlook_compatibility_ = false;
-            picked_path_.clear();
             picked_size_.clear();
             step_ = 0;
             page();
@@ -947,8 +988,8 @@ void Wizard::draw_source_picker(const DRAWITEMSTRUCT& item) {
     GetTextExtentPoint32W(dc, action.c_str(), static_cast<int>(action.size()), &size);
     RECT button{r.right - px(20) - std::max(px(124), static_cast<int>(size.cx) + px(32)),
                 mid - px(19), r.right - px(20), mid + px(19)};
-    auto entered = text(path_);
-    bool empty = entered.empty();
+    const auto& entered = source_;
+    const bool empty = entered.empty();
     const auto button_fill = empty || high_contrast_ ? accent : paper;
     panel(dc, button, px(9), button_fill, empty || high_contrast_ ? accent : kLine);
     SetTextColor(dc, high_contrast_ ? GetSysColor(COLOR_HIGHLIGHTTEXT)
@@ -969,7 +1010,7 @@ void Wizard::draw_source_picker(const DRAWITEMSTRUCT& item) {
     SelectObject(dc, small_font_);
     SetTextColor(dc, high_contrast_ ? ink : kMuted);
     std::wstring detail = L"Outlook  ·  .ost";
-    if (!empty && entered == picked_path_ && !picked_size_.empty())
+    if (!empty && !picked_size_.empty())
         detail += L"  ·  " + picked_size_;
     DrawTextW(dc, detail.c_str(), -1, &type, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
@@ -986,6 +1027,25 @@ void Wizard::draw_source_picker(const DRAWITEMSTRUCT& item) {
     }
     RestoreDC(dc, saved);
 }
+void Wizard::draw_promo(HDC dc) {
+    const auto paper = high_contrast_ ? GetSysColor(COLOR_WINDOW) : kPromoFill;
+    const auto ink = high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : kAccent;
+    panel(dc, promo_box_, px(16), paper, high_contrast_ ? ink : kLine);
+    panel(dc, author_box_, px(20), high_contrast_ ? paper : kBadgeFill,
+          high_contrast_ ? ink : kLine);
+    const int x = promo_box_.left + px(18), y = (promo_box_.top + promo_box_.bottom) / 2;
+    const auto pen = CreatePen(PS_SOLID, px(2), ink);
+    const auto old = SelectObject(dc, pen);
+    SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+    RoundRect(dc, x + px(4), y - px(10), x + px(18), y, px(4), px(4));
+    SetDCBrushColor(dc, paper);
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    RoundRect(dc, x, y - px(5), x + px(22), y + px(9), px(4), px(4));
+    POINT flap[] = {{x + px(1), y - px(4)}, {x + px(11), y + px(2)}, {x + px(21), y - px(4)}};
+    Polyline(dc, flap, 3);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
 void Wizard::paint() {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(window_, &ps);
@@ -999,6 +1059,7 @@ void Wizard::paint() {
     const int height = MulDiv(r.bottom, 96, static_cast<int>(dpi_));
     RECT card{px(32), px(content_y(height, 0)), r.right - px(32), r.bottom - px(88)};
     panel(dc, card, px(18), paper, high_contrast_ ? ink : kLine);
+    draw_promo(dc);
     if (step_ >= 2) {
         for (int i = 0; i < 3; ++i) {
             const RECT box = metric_box(width, height, step_, i);
@@ -1059,7 +1120,7 @@ void Wizard::paint() {
 bool Wizard::layout_valid() const {
     RECT client;
     GetClientRect(window_, &client);
-    std::vector<RECT> buttons;
+    std::vector<RECT> buttons, promo_controls;
     for (auto child = GetWindow(window_, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         if (!IsWindowVisible(child))
             continue;
@@ -1069,7 +1130,23 @@ bool Wizard::layout_valid() const {
         if (r.left < 0 || r.top < 0 || r.right > client.right || r.bottom > client.bottom ||
             r.right <= r.left || r.bottom <= r.top)
             return false;
-        if (child == mailarchive_pro_) {
+        const bool promo = child == mailarchive_pro_ || child == pro_store_ ||
+                           child == pro_author_ || child == pro_description_;
+        RECT overlap;
+        if (promo) {
+            if (child == pro_author_)
+                r = author_box_;
+            if (r.left < promo_box_.left || r.right > promo_box_.right || r.top < promo_box_.top ||
+                r.bottom > promo_box_.bottom)
+                return false;
+            for (const auto& other : promo_controls)
+                if (IntersectRect(&overlap, &other, &r))
+                    return false;
+            promo_controls.push_back(r);
+        } else if (IntersectRect(&overlap, &promo_box_, &r)) {
+            return false;
+        }
+        if (child == mailarchive_pro_ || child == pro_store_) {
             SIZE ideal{};
             if (!SendMessageW(child, LM_GETIDEALSIZE, r.right - r.left,
                               reinterpret_cast<LPARAM>(&ideal)) ||
@@ -1080,7 +1157,6 @@ bool Wizard::layout_valid() const {
         GetClassNameW(child, name, 32);
         if (std::wstring(name) == L"Button") {
             for (const auto& b : buttons) {
-                RECT overlap;
                 if (IntersectRect(&overlap, &r, &b))
                     return false;
             }
@@ -1103,8 +1179,7 @@ bool Wizard::layout_valid() const {
 LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case DM_GETDEFID:
-        return MAKELONG(step_ == 0 && !GetWindowTextLengthW(path_) ? kBrowse : kPrimary,
-                        DC_HASDEFID);
+        return MAKELONG(step_ == 0 && source_.empty() ? kBrowse : kPrimary, DC_HASDEFID);
     case DM_SETDEFID:
         return TRUE;
     case WM_CREATE:
@@ -1136,29 +1211,38 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
         layout();
         return 0;
     case WM_COMMAND:
-        if (LOWORD(wp) == kPath && HIWORD(wp) == EN_CHANGE && step_ < 2) {
+        if (LOWORD(wp) == kPath && HIWORD(wp) == EN_CHANGE && step_ == 1) {
             caption(note_, L"");
             note_key_ = Text::kSize;
-            if (step_ == 0) {
-                const bool entered = GetWindowTextLengthW(path_) != 0;
-                EnableWindow(primary_, entered);
-                caption(browse_, strings_.get(entered ? Text::change_file : Text::choose_file));
-                InvalidateRect(browse_, nullptr, TRUE);
-            } else {
-                const auto value = absolute(text(path_));
-                const bool recovery = exists(value + L".work");
-                caption(primary_, strings_.get(recovery ? Text::resume : Text::start));
-                if (recovery)
-                    set_note(Text::recovery);
-            }
+            const bool recovery = exists(absolute(text(path_)) + L".work");
+            caption(primary_, strings_.get(recovery ? Text::resume : Text::start));
+            if (recovery)
+                set_note(Text::recovery);
         } else if (HIWORD(wp) == 0) // Menu selection or BN_CLICKED.
             command(LOWORD(wp));
         return 0;
     case WM_NOTIFY: {
         const auto* notice = reinterpret_cast<const NMHDR*>(lp);
+        if (notice->code == NM_CUSTOMDRAW &&
+            (notice->hwndFrom == mailarchive_pro_ || notice->hwndFrom == pro_store_) &&
+            !high_contrast_) {
+            const auto* draw = reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw->dwDrawStage == CDDS_PREPAINT) {
+                SetDCBrushColor(draw->hdc, kPromoFill);
+                FillRect(draw->hdc, &draw->rc, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                return CDRF_NOTIFYITEMDRAW;
+            }
+            if (draw->dwDrawStage == CDDS_ITEMPREPAINT) {
+                SetBkColor(draw->hdc, kPromoFill);
+                SetTextColor(draw->hdc, RGB(40, 78, 149));
+            }
+            return CDRF_DODEFAULT;
+        }
         if (notice->code == NM_CLICK || notice->code == NM_RETURN) {
             if (notice->hwndFrom == mailarchive_pro_)
                 open_path(kMailArchiveProUrl, Text::open_link_error);
+            else if (notice->hwndFrom == pro_store_)
+                open_path(kProStoreUrl, Text::open_link_error);
         }
         break;
     }
@@ -1198,6 +1282,14 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
         SetTextColor(dc, high_contrast_               ? GetSysColor(COLOR_WINDOWTEXT)
                          : child == heading_ || value ? kInk
                                                       : kMuted);
+        if (!high_contrast_ && (child == pro_author_ || child == pro_description_ ||
+                                child == pro_store_ || child == mailarchive_pro_)) {
+            if (child == pro_author_)
+                SetTextColor(dc, RGB(46, 77, 141));
+            SetBkColor(dc, child == pro_author_ ? kBadgeFill : kPromoFill);
+            SetDCBrushColor(dc, child == pro_author_ ? kBadgeFill : kPromoFill);
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
         if (metric && !high_contrast_) {
             SetDCBrushColor(dc, kMetricFill);
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));

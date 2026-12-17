@@ -94,6 +94,44 @@ void click(HWND w, int id) {
                  reinterpret_cast<LPARAM>(GetDlgItem(w, id)));
     pump();
 }
+void choose_file(HWND owner, const std::filesystem::path& path) {
+    PostMessageW(owner, WM_COMMAND, MAKEWPARAM(kBrowse, BN_CLICKED), 0);
+    HWND dialog = nullptr, input = nullptr;
+    check(until(
+              [&] {
+                  dialog = GetLastActivePopup(owner);
+                  if (!dialog || dialog == owner || GetWindow(dialog, GW_OWNER) != owner ||
+                      !IsWindowVisible(dialog))
+                      return false;
+                  // The Windows file picker hosts a filename edit in its dropdown combo.
+                  EnumChildWindows(
+                      dialog,
+                      [](HWND w, LPARAM data) -> BOOL {
+                          wchar_t cls[64]{};
+                          GetClassNameW(w, cls, 64);
+                          if (std::wstring_view(cls) == L"Edit" && IsWindowVisible(w)) {
+                              GetClassNameW(GetParent(w), cls, 64);
+                              if (std::wstring_view(cls) == L"ComboBox") {
+                                  *reinterpret_cast<HWND*>(data) = w;
+                                  return FALSE;
+                              }
+                          }
+                          return TRUE;
+                      },
+                      reinterpret_cast<LPARAM>(&input));
+                  return input != nullptr;
+              },
+              10000),
+          "standalone source picker");
+    SendMessageW(input, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(path.c_str()));
+    PostMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED),
+                 reinterpret_cast<LPARAM>(GetDlgItem(dialog, IDOK)));
+    check(
+        until(
+            [&] { return IsWindowEnabled(GetDlgItem(owner, kPrimary)) && IsWindowEnabled(owner); },
+            10000),
+        "selected file enables Next");
+}
 void drop_file(HWND w, const std::wstring& path) {
     const size_t bytes = (path.size() + 1) * sizeof(wchar_t);
     auto block = GlobalAlloc(GHND, sizeof(DROPFILES) + bytes + sizeof(wchar_t));
@@ -167,7 +205,14 @@ void check_links(HWND w) {
     HWND promo = GetDlgItem(w, kMailArchivePro);
     check(IsWindowVisible(GetDlgItem(w, kMore)), "More menu stays available on every page");
     check(promo && IsWindowVisible(promo), "promo stays visible on every page");
-    check(url(promo) == L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG", "Pro Store link");
+    check(url(promo) == L"https://mailarchivepro.kirin.work/", "Pro website");
+    check(url(GetDlgItem(w, kProStore)) ==
+              L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app",
+          "Pro Store link");
+    for (int id : {kProStore, kProAuthor, kProDescription}) {
+        auto child = GetDlgItem(w, id);
+        check(IsWindowVisible(child) && !caption(child).empty(), "localized promotion content");
+    }
     RECT link;
     GetWindowRect(promo, &link);
     for (HWND child = GetWindow(w, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
@@ -290,8 +335,8 @@ int wmain(int argc, wchar_t** argv) {
                   return false;
               }),
               "standalone executable opens the wizard without arguments");
-        SendMessageW(GetDlgItem(packaged, kPath), WM_SETTEXT, 0,
-                     reinterpret_cast<LPARAM>(source.c_str()));
+        check(!IsWindowVisible(GetDlgItem(packaged, kPath)), "source has no path input");
+        choose_file(packaged, source);
         click(packaged, kPrimary);
         const auto standalone_output = root / L"standalone.pst";
         SendMessageW(GetDlgItem(packaged, kPath), WM_SETTEXT, 0,
@@ -354,11 +399,13 @@ int wmain(int argc, wchar_t** argv) {
                   "a dropped file activates Next without starting");
             for (int lang = 0; lang < static_cast<int>(std::size(kCatalogs)); ++lang) {
                 switch_language(w, lang);
-                check(caption(GetDlgItem(w, kPath)) == long_source.wstring(),
-                      "source survives switch");
+                check(!IsWindowVisible(GetDlgItem(w, kPath)) &&
+                          IsWindowEnabled(GetDlgItem(w, kPrimary)),
+                      "source selection survives switch");
                 check_links(w);
             }
             click(w, kPrimary);
+            check(IsWindowVisible(GetDlgItem(w, kPath)), "destination path remains editable");
             const auto destination = root / L"ui-stop.pst";
             auto checked = [&] { return IsDlgButtonChecked(w, kCompatibility) == BST_CHECKED; };
             check(IsWindowVisible(GetDlgItem(w, kCompatibility)) && !checked(),
@@ -426,7 +473,7 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto& input : {incomplete, bad}) {
                 click(w, kPrimary);
                 check_links(w);
-                SetWindowTextW(GetDlgItem(w, kPath), input.c_str());
+                drop_file(w, input.wstring());
                 click(w, kPrimary);
                 check(!checked(), "new conversion resets experimental option");
                 SetWindowTextW(GetDlgItem(w, kPath),
@@ -439,7 +486,7 @@ int wmain(int argc, wchar_t** argv) {
                 check_links(w);
             }
             click(w, kPrimary);
-            SetWindowTextW(GetDlgItem(w, kPath), long_source.c_str());
+            drop_file(w, long_source.wstring());
             click(w, kPrimary);
             SetWindowTextW(GetDlgItem(w, kPath), (root / L"ui-close.pst").c_str());
             click(w, kPrimary);
@@ -464,8 +511,12 @@ int wmain(int argc, wchar_t** argv) {
                 check(GetNextDlgTabItem(w, nullptr, FALSE) == GetDlgItem(w, kBrowse) &&
                           LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == kBrowse,
                       "source picker is first and default on an empty page");
-                SetWindowTextW(GetDlgItem(w, kPath), source.c_str());
-                check(IsWindowEnabled(GetDlgItem(w, kPrimary)), "pasted path enables Next");
+                check(!IsWindowVisible(GetDlgItem(w, kPath)),
+                      "only picker and drop on source page");
+                drop_file(w, source.wstring());
+                check(IsWindowEnabled(GetDlgItem(w, kPrimary)), "dropped file enables Next");
+                if (dpi == 96 && lang == L"zh-Hans")
+                    screenshot(w, root / (stem + "-selected.bmp"));
                 click(w, kPrimary);
                 check(IsWindowVisible(GetDlgItem(w, kBack)), "source to destination");
                 check(ui.layout_valid(), "destination layout");
@@ -499,10 +550,23 @@ int wmain(int argc, wchar_t** argv) {
                     footer_aligned(w);
                 }
                 click(w, kPrimary);
-                check(IsWindowVisible(GetDlgItem(w, kPath)) != FALSE, "another run resets wizard");
+                check(!IsWindowVisible(GetDlgItem(w, kPath)) &&
+                          IsWindowVisible(GetDlgItem(w, kBrowse)) &&
+                          !IsWindowEnabled(GetDlgItem(w, kPrimary)),
+                      "another run resets wizard");
                 switch_language(w, static_cast<int>(&catalog - kCatalogs));
                 check_links(w);
                 check(ui.layout_valid(), "compact source promo fits");
+                drop_file(w, source.wstring());
+                click(w, kPrimary);
+                SetWindowTextW(GetDlgItem(w, kPath), (root / L"previous.pst").c_str());
+                click(w, kBack);
+                drop_file(w, incomplete.wstring());
+                click(w, kPrimary);
+                check(caption(GetDlgItem(w, kPath)).find(L"previous.pst") == std::wstring::npos,
+                      "changing input resets prior output");
+                check(ui.layout_valid(), "compact destination promo fits");
+                check_links(w);
                 DestroyWindow(w);
                 pump();
             }

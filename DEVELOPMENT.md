@@ -186,11 +186,13 @@ The four native pages use system UI fonts for the selected language, standard fi
 manifest, scaled fonts/reflow and Windows high-contrast colors. Result actions share one footer
 baseline. Existing outputs/reports are protected and reserved destination filenames are rejected.
 Keep implementation diagnostics behind Details; the main conversion flow uses formal short labels.
-The source picker accepts one dropped file and retains an editable path. The More menu beside the
-step indicator offers language selection and the GitHub link on every page. All four pages show
-the localized MailArchive Pro promotion above the action footer. Its fixed
-`ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG` link opens the Microsoft Store on activation;
-the GitHub link opens its fixed HTTPS destination on activation.
+The source page accepts a single dropped file or a file selected through the native dialog.
+Only the destination page has an editable path. Changing the source resets the destination.
+The More menu offers language selection and the GitHub link on every page. All four pages
+show the same localized MailArchive Pro card above the action footer. Two native links open
+the product website and Microsoft Store separately on activation. Use fixed Store campaign
+IDs (`ost2pst_app` in the wizard and `ost2pst_github` in the README). Never include paths,
+mailbox data, session identifiers or user identifiers in external links.
 
 Run `ctest -R gui_ --output-on-failure` after GUI changes. Protocol tests cover adversarial parsing,
 result reconciliation and real worker complete/incomplete/failure/resume paths. Native tests use

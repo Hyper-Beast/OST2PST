@@ -14,7 +14,7 @@ Double-click `OST2PST.exe` to open the wizard, or use the same executable from t
 
 **Preview, search and export mail with MailArchive Pro**
 
-[Visit the MailArchive Pro website](https://mailarchivepro.kirin.work/) · [Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG)
+[Visit the MailArchive Pro website](https://mailarchivepro.kirin.work/) · [Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 Also from the developer, MailArchive Pro opens OST, PST, EML and MSG files offline, with
 mail folders, a message list and an email preview pane. Read formatted messages with inline
@@ -394,8 +394,10 @@ No. Conversion runs locally, reads the source without modifying it, and requires
 connection or account. OST2PST has no analytics or advertising SDK and does not send mailbox
 data, file paths, reports or usage events to the developer.
 
-The wizard includes a built-in MailArchive Pro promotion; it does not load remote content
-or track views. Store and GitHub pages open only when you select their links.
+The wizard shows a local MailArchive Pro card. Select the name to visit the website
+or the Store link to open Microsoft Store. External links open only on request.
+The Pro Store links use fixed campaign IDs so Microsoft can report referrals
+from the wizard and this README. The links contain no mailbox data or file paths.
 Outputs, reports and recovery files may contain sensitive data, so save them in a location
 you control. See the [privacy policy](PRIVACY.md).
 
@@ -416,7 +418,7 @@ for Windows requirements.
 **No purchase or MailArchive Pro installation is required for OST2PST's full conversion.**
 OST2PST is a standalone converter with a wizard and CLI; it does not include an email preview pane.
 
-[MailArchive Pro](https://apps.microsoft.com/detail/9NF5LJNFHJBG) is the developer's separate,
+[MailArchive Pro](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github) is the developer's separate,
 optional app for previewing, searching and exporting local mail. Its free reader covers the
 first 20 messages in each mail folder; a one-time purchase unlocks all messages for life.
 That reader limit does not apply to OST2PST. Whole-mailbox OST to PST conversion in

@@ -17,7 +17,9 @@ and runs at the current user's privilege level. It needs to read the user-select
 mailbox and write a PST, sidecar reports and temporary/recovery files. It does not
 need administrator rights, a service or mailbox credentials.
 
-External links: GitHub opens the project page. All four wizard pages also link
-to the publisher's separate MailArchive Pro app in the Microsoft Store using
-ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG.
-Both links open only when selected. MailArchive Pro is not required for conversion.
+GitHub opens the project page. On each wizard page, selecting MailArchive Pro
+opens https://mailarchivepro.kirin.work/ in the browser. The separate Store link
+opens ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app
+with a fixed campaign ID for aggregate attribution. Links open only when selected
+and contain no user data. MailArchive Pro is a separate app by the same publisher
+and is optional for conversion.
