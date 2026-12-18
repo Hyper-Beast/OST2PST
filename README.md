@@ -1,10 +1,16 @@
-# OST2PST
+<a name="ost2pst"></a>
+
+# Free OST to PST Converter for Windows — OST2PST
+
+**Convert OST to PST without Outlook** using the Windows wizard or command line.
+OST2PST is [open source](LICENSE) and works offline. It reads your local `.ost` file
+and creates a new Unicode `.pst`. You don't need MAPI, an email account or an internet connection.
+
+**Free forever.** No trial expiration, per-folder message limits, conversion quotas or paid unlocks.
+
+[English](#quick-start) · [简体中文](#zh-cn) · [繁體中文](#zh-tw) · [日本語](#ja-jp) · [한국어](#ko-kr) · [Deutsch](#de-de) · [Español](#es-es) · [Français](#fr-fr) · [Italiano](#it-it) · [Português (Brasil)](#pt-br)
 
 [Official Website](https://ost2pst.kirin.work/) · [User Guide](https://ost2pst.kirin.work/how-to-convert/) · [Command Line](https://ost2pst.kirin.work/command-line/) · [FAQ](https://ost2pst.kirin.work/faq/)
-
-Convert an Outlook OST file to a new Unicode PST on Windows. OST2PST reads the source
-locally without Outlook, MAPI, an email account or an internet connection.
-**Free forever, with no limits on conversions or messages and no paid unlocks.**
 
 <a name="download-and-use-the-gui"></a>
 
@@ -19,7 +25,8 @@ locally without Outlook, MAPI, an email account or an internet connection.
 2. Drag the copy into the wizard and choose a new PST filename.
 3. Start the conversion and check the report for skipped or failed items.
 
-Lost access to the original account? See [Convert OST to PST without Outlook](https://ost2pst.kirin.work/without-outlook/).
+**Lost access to the original account?** You can [convert an orphaned OST without Outlook](https://ost2pst.kirin.work/without-outlook/)
+if the [file format is supported](#features-and-scope). Only locally cached mail and attachments are available.
 
 ![OST2PST in English: select or drop an OST file to start the conversion wizard](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/ost2pst-home-en.png)
 
@@ -315,12 +322,14 @@ Contributors should start with [AGENT.md](AGENT.md) and [DEVELOPMENT.md](DEVELOP
 
 ## FAQ
 
-### Is OST2PST permanently free? Are there any conversion or email limits?
+<a name="is-ost2pst-permanently-free-are-there-any-conversion-or-email-limits"></a>
 
-**Yes. OST2PST is permanently free, with full conversion and no trial expiration,
-per-folder email quota or paid unlock.** You do not need to buy anything to export all
-supported messages available in your OST, and there is no licensing quota on the number
-of conversions, messages or folders. The source code is [MIT-licensed](LICENSE).
+### Is there a free OST to PST converter with no email limits?
+
+**Yes. OST2PST is permanently free.** You can export all supported messages in your OST
+without installing Outlook or paying to unlock the full mailbox. There are no trial quotas,
+per-folder message limits or caps on the number of conversions. The source code is
+[MIT-licensed](LICENSE).
 
 Format compatibility, available disk space and implementation resource limits still apply.
 Free and unlimited conversion does not mean every file size or damaged file is guaranteed to work.
@@ -413,3 +422,115 @@ optional app for previewing, searching and exporting local mail. Its free reader
 first 20 messages in each mail folder; a one-time purchase unlocks all messages for life.
 That reader limit does not apply to OST2PST. Whole-mailbox OST to PST conversion in
 MailArchive Pro is also permanently free and unlimited.
+
+## Guides in 10 languages
+
+[English quick start](#quick-start) · [How to convert OST to PST for free](https://ost2pst.kirin.work/how-to-convert/) · [Convert without Outlook](https://ost2pst.kirin.work/without-outlook/)
+
+<a name="zh-cn"></a>
+
+### 简体中文 · 免费 OST 转 PST 工具，无需安装 Outlook
+
+OST2PST 是一款适用于 Windows 的免费开源 OST 转 PST 工具。转换全程离线，无需登录原邮箱或上传文件，转换次数和每个文件夹的邮件数量都不限。
+
+即使原账号已停用，也可以导出受支持的 OST 文件中已缓存的邮件和附件。只保存在服务器上的内容无法从 OST 恢复。
+
+如果 Outlook 正在运行，请先关闭它。将 OST 副本拖入向导，选择一个新的 PST 文件名。转换完成后，查看报告中是否有跳过或失败的项目。
+
+[官网下载](https://ost2pst.kirin.work/zh-cn/) · [转换教程](https://ost2pst.kirin.work/zh-cn/how-to-convert/) · [没有 Outlook 或原账号怎么办？](https://ost2pst.kirin.work/zh-cn/without-outlook/)
+
+<a name="zh-tw"></a>
+
+### 繁體中文 · 如何免費將 OST 轉成 PST
+
+OST2PST 是適用於 Windows 的免費開放原始碼工具。無須安裝 Outlook、登入信箱或上傳檔案，就能離線將 OST 轉成 PST。不限轉換次數，也不限每個資料夾的郵件數量。
+
+即使原帳號已停用，仍可匯出支援格式的 OST 檔案中已快取的郵件和附件。僅存於伺服器的內容無法從 OST 復原。
+
+請先關閉 Outlook，將 OST 副本拖曳到精靈中，為新的 PST 指定檔名。完成後，請查看報告，確認是否有略過或轉換失敗的項目。
+
+[官網下載](https://ost2pst.kirin.work/zh-tw/) · [轉換教學](https://ost2pst.kirin.work/zh-tw/how-to-convert/) · [未安裝 Outlook 時如何轉換？](https://ost2pst.kirin.work/zh-tw/without-outlook/)
+
+<a name="ja-jp"></a>
+
+### 日本語 · Outlook なしで OST を PST に無料で変換する方法
+
+OST2PST は Windows 用の無料のオープンソース変換ツールです。メールアカウントへのログインやファイルのアップロードは不要です。オフラインで変換でき、変換回数やフォルダーごとのメール件数に制限はありません。
+
+元のアカウントが使えなくても、対応形式の OST に保存されているメールと添付ファイルを書き出せます。サーバーにしかないデータは復元できません。
+
+Outlook を起動している場合は終了します。OST のコピーをウィザードにドラッグし、新しい PST のファイル名を指定します。変換後にレポートを開き、スキップされた項目や変換に失敗した項目がないか確認してください。
+
+[ダウンロード](https://ost2pst.kirin.work/ja-jp/) · [変換手順](https://ost2pst.kirin.work/ja-jp/how-to-convert/) · [Outlook がない場合](https://ost2pst.kirin.work/ja-jp/without-outlook/)
+
+<a name="ko-kr"></a>
+
+### 한국어 · Outlook 없이 OST 파일을 PST로 무료 변환하는 방법
+
+OST2PST는 Windows용 무료 오픈 소스 OST 변환기입니다. 메일 계정에 로그인하거나 파일을 업로드할 필요 없이 오프라인에서 변환할 수 있습니다. 변환 횟수와 폴더별 메일 수에 제한이 없습니다.
+
+기존 계정에 접근할 수 없어도 지원되는 OST 파일에 저장된 메일과 첨부 파일을 내보낼 수 있습니다. 서버에만 있는 데이터는 복구할 수 없습니다.
+
+Outlook이 실행 중이면 종료하세요. OST 파일의 복사본을 변환 마법사로 끌어다 놓고 새 PST 파일 이름을 지정하세요. 변환 후 보고서에서 건너뛴 항목이나 변환에 실패한 항목을 확인하세요.
+
+[다운로드](https://ost2pst.kirin.work/ko-kr/) · [변환 방법](https://ost2pst.kirin.work/ko-kr/how-to-convert/) · [Outlook 없이 변환하기](https://ost2pst.kirin.work/ko-kr/without-outlook/)
+
+<a name="de-de"></a>
+
+### Deutsch · OST kostenlos und ohne Outlook in PST umwandeln
+
+OST2PST ist ein kostenloser Open-Source-Konverter für Windows. Er arbeitet offline, ohne Anmeldung oder Datei-Upload. Die Anzahl der Konvertierungen und der Nachrichten pro Ordner ist unbegrenzt.
+
+Auch ohne Zugriff auf das ursprüngliche Konto können Sie lokal gespeicherte E-Mails und Anhänge aus einer unterstützten OST-Datei exportieren. Inhalte, die nur auf dem Server liegen, lassen sich daraus nicht wiederherstellen.
+
+Schließen Sie Outlook, falls es läuft. Ziehen Sie eine Kopie der OST-Datei in den Assistenten und wählen Sie einen neuen PST-Dateinamen. Prüfen Sie anschließend im Bericht, welche Elemente übersprungen wurden oder Fehler verursacht haben.
+
+[Download](https://ost2pst.kirin.work/de-de/) · [Schritt-für-Schritt-Anleitung](https://ost2pst.kirin.work/de-de/how-to-convert/) · [Konvertieren ohne Outlook](https://ost2pst.kirin.work/de-de/without-outlook/)
+
+<a name="es-es"></a>
+
+### Español · Cómo convertir OST a PST gratis y sin Outlook
+
+OST2PST es un conversor gratuito y de código abierto para Windows. Funciona sin conexión, sin iniciar sesión ni subir archivos. No hay límites de conversiones ni de mensajes por carpeta.
+
+Aunque ya no tengas acceso a la cuenta original, puedes exportar los correos y adjuntos guardados en un archivo OST compatible. El archivo no permite recuperar datos que solo estén en el servidor.
+
+Cierra Outlook si está abierto. Arrastra una copia del OST al asistente y elige un nombre nuevo para el PST. Al terminar, revisa el informe para ver si se omitió algún elemento o hubo errores.
+
+[Descargar](https://ost2pst.kirin.work/es-es/) · [Guía paso a paso](https://ost2pst.kirin.work/es-es/how-to-convert/) · [Convertir sin Outlook](https://ost2pst.kirin.work/es-es/without-outlook/)
+
+<a name="fr-fr"></a>
+
+### Français · Convertir gratuitement un fichier OST en PST sans Outlook
+
+OST2PST est un convertisseur libre et gratuit pour Windows. Il fonctionne hors ligne, sans connexion à un compte ni envoi de fichiers. Le nombre de conversions et le nombre de messages par dossier sont illimités.
+
+Même si vous avez perdu l’accès au compte d’origine, vous pouvez exporter les messages et les pièces jointes enregistrés dans un fichier OST compatible. Les données présentes uniquement sur le serveur ne sont pas récupérables depuis ce fichier.
+
+Fermez Outlook s’il est ouvert. Faites glisser une copie du fichier OST dans l’assistant et donnez un nom au nouveau fichier PST. Consultez ensuite le rapport pour repérer les éléments ignorés ou les erreurs de conversion.
+
+[Télécharger](https://ost2pst.kirin.work/fr-fr/) · [Guide pas à pas](https://ost2pst.kirin.work/fr-fr/how-to-convert/) · [Convertir sans Outlook](https://ost2pst.kirin.work/fr-fr/without-outlook/)
+
+<a name="it-it"></a>
+
+### Italiano · Come convertire OST in PST gratis senza Outlook
+
+OST2PST è un convertitore gratuito e open source per Windows. Funziona offline, senza accedere a un account o caricare file online. Non ci sono limiti al numero di conversioni o di messaggi per cartella.
+
+Anche se non hai più accesso all’account originale, puoi esportare i messaggi e gli allegati salvati in un file OST compatibile. I dati presenti solo sul server non sono recuperabili dal file.
+
+Chiudi Outlook se è aperto. Trascina una copia del file OST nella procedura guidata e scegli un nome per il nuovo file PST. Al termine, controlla il rapporto per individuare eventuali elementi ignorati o errori di conversione.
+
+[Scarica](https://ost2pst.kirin.work/it-it/) · [Guida passo passo](https://ost2pst.kirin.work/it-it/how-to-convert/) · [Convertire senza Outlook](https://ost2pst.kirin.work/it-it/without-outlook/)
+
+<a name="pt-br"></a>
+
+### Português (Brasil) · Como converter OST em PST grátis sem o Outlook
+
+O OST2PST é um conversor gratuito e de código aberto para Windows. Ele funciona offline, sem precisar entrar na conta de e-mail ou enviar arquivos pela internet. Não há limite de conversões nem de mensagens por pasta.
+
+Mesmo sem acesso à conta original, você pode exportar as mensagens e os anexos salvos em um arquivo OST compatível. Não é possível recuperar pelo OST os dados que estão apenas no servidor.
+
+Feche o Outlook se estiver aberto. Arraste uma cópia do OST para o assistente e escolha um nome para o novo arquivo PST. Ao terminar, consulte o relatório para identificar itens ignorados ou falhas na conversão.
+
+[Baixar](https://ost2pst.kirin.work/pt-br/) · [Guia passo a passo](https://ost2pst.kirin.work/pt-br/how-to-convert/) · [Converter sem o Outlook](https://ost2pst.kirin.work/pt-br/without-outlook/)
