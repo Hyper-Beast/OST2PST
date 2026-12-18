@@ -6,7 +6,7 @@
 OST2PST is [open source](LICENSE) and works offline. It reads your local `.ost` file
 and creates a new Unicode `.pst`. You don't need MAPI, an email account or an internet connection.
 
-**Free forever.** No trial expiration, per-folder message limits, conversion quotas or paid unlocks.
+**OST2PST is free forever.** Convert as many files as you need, with no per-folder message limits.
 
 [English](#quick-start) · [简体中文](#zh-cn) · [繁體中文](#zh-tw) · [日本語](#ja-jp) · [한국어](#ko-kr) · [Deutsch](#de-de) · [Español](#es-es) · [Français](#fr-fr) · [Italiano](#it-it) · [Português (Brasil)](#pt-br)
 
@@ -33,12 +33,9 @@ if the [file format is supported](#features-and-scope). Only locally cached mail
 ## Preview and search mail with MailArchive Pro
 
 [MailArchive Pro](https://mailarchivepro.kirin.work/) is a separate Windows app from the same developer.
-Use it to browse folders, search messages and inspect attachments offline.
-
-- **Always free** — convert OST to PST, repair PST files, read individual MSG and EML files,
-  and export any message you can view in an OST or PST to MSG, EML or PDF.
-- **OST and PST reader** — view and search the first 20 regular messages per folder for free.
-  A one-time purchase unlocks reading, searching and exporting all messages for life.
+Use it to browse OST and PST folders, search messages and inspect attachments offline.
+It can also open individual MSG and EML files, export messages to MSG, EML or PDF,
+convert OST to PST and repair PST files.
 
 [Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
@@ -327,9 +324,8 @@ Contributors should start with [AGENT.md](AGENT.md) and [DEVELOPMENT.md](DEVELOP
 ### Is there a free OST to PST converter with no email limits?
 
 **Yes. OST2PST is permanently free.** You can export all supported messages in your OST
-without installing Outlook or paying to unlock the full mailbox. There are no trial quotas,
-per-folder message limits or caps on the number of conversions. The source code is
-[MIT-licensed](LICENSE).
+without installing Outlook. There are no trial quotas, per-folder message limits or caps
+on the number of conversions. The source code is [MIT-licensed](LICENSE).
 
 Format compatibility, available disk space and implementation resource limits still apply.
 Free and unlimited conversion does not mean every file size or damaged file is guaranteed to work.
@@ -414,14 +410,9 @@ for Windows requirements.
 
 ### Do I need MailArchive Pro to convert all my emails? Can I preview mail in OST2PST?
 
-**No purchase or MailArchive Pro installation is required for OST2PST's full conversion.**
-OST2PST is a standalone converter with a wizard and CLI; it does not include an email preview pane.
-
-[MailArchive Pro](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github) is the developer's separate,
-optional app for previewing, searching and exporting local mail. Its free reader covers the
-first 20 messages in each mail folder; a one-time purchase unlocks all messages for life.
-That reader limit does not apply to OST2PST. Whole-mailbox OST to PST conversion in
-MailArchive Pro is also permanently free and unlimited.
+**No. OST2PST converts all supported messages on its own.** Its wizard and CLI do not
+include a preview pane. To read or search messages offline, see the
+[MailArchive Pro website](https://mailarchivepro.kirin.work/).
 
 ## Guides in 10 languages
 
