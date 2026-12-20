@@ -64,6 +64,8 @@ struct StagedAssemblyOptions {
     std::shared_ptr<util::Workspace> workspace;
     // Limit deduplication to explicitly projected metadata. All payloads stay independent.
     bool metadata_only = false;
+    // Classic Outlook can reject a stream that references the same BID twice.
+    bool distinct_stream_extents = false;
 };
 
 struct StagedAssemblyStats {

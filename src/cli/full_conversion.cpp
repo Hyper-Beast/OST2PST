@@ -850,6 +850,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         writer::StagedAssemblyOptions assembly_options;
         assembly_options.workspace = resources;
         assembly_options.metadata_only = outlook_compatibility;
+        assembly_options.distinct_stream_extents = true;
         auto assembled =
             writer::assemble_staged(journal, observed_candidate, assembly_options, &assembly);
         if (!assembled.ok())

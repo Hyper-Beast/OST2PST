@@ -239,6 +239,32 @@ void check_shared_assembly() {
     }
 }
 
+void check_distinct_stream_extents() {
+    MemoryFile data, log, output;
+    auto made = StagingJournal::create(data, log, key(99));
+    TEST_OK(made, "stream extent journal");
+    if (!made.ok())
+        return;
+    auto journal = made.take();
+    StorePlan plan;
+    plan.rgnid.resize(32);
+    plan.blocks.push_back({std::vector<uint8_t>(8176, 0x41)});
+    plan.blocks.push_back(plan.blocks.front());
+    plan.blocks.push_back({{0x11}});
+    plan.nodes.push_back({0x200004, 0, {2}, {{0x3F, {0, 1}, {}}}});
+    plan.nodes.push_back({0x200024, 0, {0}, {}});
+    TEST_OK(stage_plan(journal, key(1), StagedOutcome::kConverted, plan, {}), "repeat extents");
+    StagedAssemblyOptions options;
+    options.distinct_stream_extents = true;
+    StagedAssemblyStats stats;
+    TEST_OK(assemble_staged(journal, output, options, &stats), "independent stream extents");
+    TEST_EQ(stats.stored_blocks, 3u, "same stream must have two physical extents");
+    TEST_EQ(stats.shared_references, 1u, "another stream can share the original block");
+    MemoryFile replay;
+    TEST_OK(assemble_staged(journal, replay, options), "replay distinct stream extents");
+    TEST_CHECK(output.bytes == replay.bytes);
+}
+
 void check_late_conversation_index() {
     MemoryFile data, log, output;
     auto made = StagingJournal::create(data, log, key(99));
@@ -535,6 +561,7 @@ void check_streamed_record_metadata() {
 int main() {
     check_more_than_one_million_blocks();
     check_shared_assembly();
+    check_distinct_stream_extents();
     check_late_conversation_index();
     check_sharing_collision_budget_and_ref_limit();
     check_roundtrip_and_assembly();

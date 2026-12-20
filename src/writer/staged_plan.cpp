@@ -362,15 +362,18 @@ class JournalBlocks final : public StoreBlockSource {
 class SharingIndex {
   public:
     SharingIndex(const StagingJournal& journal, JournalBlocks& blocks, uint32_t capacity,
-                 bool metadata_only)
+                 bool metadata_only, bool distinct_stream_extents)
         : journal_(journal), blocks_(blocks), capacity_(capacity), metadata_only_(metadata_only),
-          heads_(capacity, kEnd) {
+          distinct_stream_extents_(distinct_stream_extents), heads_(capacity, kEnd) {
         entries_.reserve(capacity);
     }
 
     template <class Node>
     Status relocate_shared(Node& node, const std::vector<StagedBlockRef>& refs,
                            std::vector<bool>& used) {
+        // Visit all extents before descending into children. A per-entry stamp
+        // avoids a second index proportional to the size of a long stream.
+        ++stream_;
         for (auto& slot : node.data_blocks) {
             if (slot >= refs.size())
                 return invalid("staged_plan.block_slot", slot, "local block slot is out of range");
@@ -410,6 +413,7 @@ class SharingIndex {
         uint32_t next;
         uint16_t size;
         uint16_t references;
+        uint64_t last_stream;
     };
     static_assert(sizeof(Entry) <= 32);
 
@@ -444,6 +448,9 @@ class SharingIndex {
                 return read.error();
             if (!std::equal(bytes_.begin(), bytes_.begin() + ref.size, other_.begin()))
                 continue;
+            if (distinct_stream_extents_ && entry.last_stream == stream_)
+                return append(ref);
+            entry.last_stream = stream_;
             // MS-PST 2.2.2.7.7.3.1: cRef includes the BBT entry as well as every
             // NBT/SLENTRY/XBLOCK reference. Start another physical copy before uint16_t fills.
             if (entry.references < UINT16_MAX - 1) {
@@ -464,7 +471,7 @@ class SharingIndex {
             return next.error();
         if (entries_.size() < capacity_) {
             const auto index = static_cast<uint32_t>(entries_.size());
-            entries_.push_back({next.value(), fingerprint, heads_[bucket], ref.size, 1});
+            entries_.push_back({next.value(), fingerprint, heads_[bucket], ref.size, 1, stream_});
             heads_[bucket] = index;
             stats.index_entries = entries_.size();
         } else {
@@ -477,6 +484,8 @@ class SharingIndex {
     JournalBlocks& blocks_;
     uint32_t capacity_;
     bool metadata_only_;
+    bool distinct_stream_extents_;
+    uint64_t stream_ = 0;
     std::vector<uint32_t> heads_;
     std::vector<Entry> entries_;
     std::array<uint8_t, ndb::kPstBlockMaxCb> bytes_{}, other_{};
@@ -763,7 +772,8 @@ Result<StoreImage> assemble_staged(const StagingJournal& journal, util::RandomAc
     }
     if (sharing_entries)
         sharing =
-            std::make_unique<SharingIndex>(journal, blocks, sharing_entries, options.metadata_only);
+            std::make_unique<SharingIndex>(journal, blocks, sharing_entries, options.metadata_only,
+                                           options.distinct_stream_extents);
     std::vector<StoreNode> nodes;
     auto graph_memory = options.workspace
                             ? std::make_unique<util::MemoryReservation>(options.workspace->memory)
