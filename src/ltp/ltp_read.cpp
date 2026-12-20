@@ -279,6 +279,10 @@ bool scan_property_context(const NodeHeap& node, uint64_t nid, uint8_t nid_type,
         }
         return false;
     }
+    if (stats.stopped_early) {
+        ++counters.failed;
+        return false;
+    }
     if (here > counters.max_records) {
         counters.max_records = here;
     }
@@ -302,7 +306,8 @@ constexpr size_t kMaxKeptRowIds =
 void read_folder_table(const NidMap& nodes, BlockSource& blocks, uint64_t folder_nid,
                        uint32_t nid_type, ndb::FileProfile profile, LtpHeapCounters& heap,
                        DataTreeCounters& data_trees, std::map<std::string, uint64_t>& errors,
-                       TableRead& out, bool keep_rows, ndb::FailureLog& failures) {
+                       TableRead& out, bool keep_rows, ndb::FailureLog& failures,
+                       util::ByteBudget* budget) {
     Result<NodeRef> sibling = nodes.sibling(folder_nid, nid_type);
     if (!sibling.ok()) {
         return;
@@ -315,7 +320,7 @@ void read_folder_table(const NidMap& nodes, BlockSource& blocks, uint64_t folder
     // The census pass already opened and classified this node, so the folder walk re-opens it
     // without recording a finding a second time.
     if (open_node(blocks, profile, sibling.value().nid, sibling.value().bid_data, node, heap,
-                  data_trees, errors, nullptr, failures) != NodeOpen::kOk) {
+                  data_trees, errors, nullptr, failures, budget) != NodeOpen::kOk) {
         return;
     }
     if (node.header.b_client_sig != kClientSigTc) {
@@ -338,14 +343,23 @@ void read_folder_table(const NidMap& nodes, BlockSource& blocks, uint64_t folder
         table.value(), node.profile, heap_source,
         [&](const TcRowId& row) {
             ++out.rows;
-            if (keep_rows && out.row_ids.size() < kMaxKeptRowIds) {
+            if (keep_rows) {
+                if (out.row_ids.size() == kMaxKeptRowIds) {
+                    failures.add(0, "folder.row_limit", folder_nid, "hierarchy row limit reached");
+                    out.read = false;
+                    return false;
+                }
+                if (budget && !budget->reserve(2 * sizeof(uint32_t), "folder.rows", folder_nid).ok())
+                    return false;
                 out.row_ids.push_back(row.row_id);
             }
             return true;
         },
         stats, failures);
-    if (!walked.ok()) {
-        tally(errors, walked.error());
+    if (!walked.ok() || stats.stopped_early) {
+        out.read = false;
+        if (!walked.ok())
+            tally(errors, walked.error());
     }
 }
 
@@ -355,13 +369,14 @@ void read_folder_table(const NidMap& nodes, BlockSource& blocks, uint64_t folder
 void read_folder_name(const NodeRef& ref, BlockSource& blocks, LtpHeapCounters& heap,
                       ndb::FileProfile profile, DataTreeCounters& data_trees,
                       SubnodeStats& subnodes, std::map<std::string, uint64_t>& errors,
-                      LtpFolder& folder, uint64_t& pcs_read, ndb::FailureLog& failures) {
+                      LtpFolder& folder, uint64_t& pcs_read, ndb::FailureLog& failures,
+                      util::ByteBudget* budget) {
     if (ref.bid_data == 0) {
         return;
     }
     NodeHeap node;
     if (open_node(blocks, profile, ref.nid, ref.bid_data, node, heap, data_trees, errors, nullptr,
-                  failures) != NodeOpen::kOk) {
+                  failures, budget) != NodeOpen::kOk) {
         return;
     }
     if (node.header.b_client_sig != kClientSigPc) {
@@ -387,7 +402,7 @@ void read_folder_name(const NodeRef& ref, BlockSource& blocks, LtpHeapCounters& 
                                   folder.name_present = true;
                                   return true;
                               }
-                              Result<ByteView> bytes = values.value(record.value_hnid);
+                              Result<ByteView> bytes = values.value(record.value_hnid, 64u << 10);
                               if (!bytes.ok()) {
                                   failures.add(bytes.error());
                                   return true;
@@ -423,6 +438,8 @@ Status walk_folder_tree(const NidMap& nodes, BlockSource& blocks, uint64_t root_
     visited.insert(root_nid);
 
     while (!stack.empty()) {
+        if (options.cancel && options.cancel())
+            return make_error(ErrorKind::kUnsupported, "browse.canceled", 0);
         if (options.max_folders != 0 && folders.size() >= options.max_folders) {
             ++stats.stopped_early;
             break;
@@ -444,18 +461,29 @@ Status walk_folder_tree(const NidMap& nodes, BlockSource& blocks, uint64_t root_
         folder.nid = nid;
         folder.parent = ref.value().nid_parent;
         folder.depth = depth;
+        // Node heaps are discarded every iteration. Only retained folder data consumes
+        // the cumulative index allowance for the rest of the walk.
+        auto* retained = options.workspace;
+        util::ByteBudget scratch(retained ? retained->remaining() : (512ull << 20));
+        auto* temporary = &scratch;
         read_folder_name(ref.value(), blocks, heap, profile, stats.data_trees, stats.subnodes,
-                         errors, folder, pcs_read, failures);
+                         errors, folder, pcs_read, failures, temporary);
+        if (retained) {
+            auto charge = retained->reserve(2 * (sizeof(LtpFolder) + folder.name.size()),
+                                            "folder.workspace", nid);
+            if (!charge.ok()) return charge;
+        }
 
         TableRead hierarchy;
         read_folder_table(nodes, blocks, nid, kNidTypeHierarchyTable, profile, heap,
-                          stats.data_trees, errors, hierarchy, true, failures);
+                          stats.data_trees, errors, hierarchy, true, failures, temporary);
         TableRead contents;
         read_folder_table(nodes, blocks, nid, kNidTypeContentsTable, profile, heap,
-                          stats.data_trees, errors, contents, false, failures);
+                          stats.data_trees, errors, contents, false, failures, temporary);
         TableRead associated;
         read_folder_table(nodes, blocks, nid, kNidTypeAssocContentsTable, profile, heap,
-                          stats.data_trees, errors, associated, false, failures);
+                          stats.data_trees, errors, associated, false, failures, temporary);
+        if (scratch.error()) return *scratch.error();
 
         folder.children = hierarchy.rows;
         folder.messages = contents.rows;
@@ -472,7 +500,7 @@ Status walk_folder_tree(const NidMap& nodes, BlockSource& blocks, uint64_t root_
         std::vector<uint64_t> children;
         for (uint32_t row_id : hierarchy.row_ids) {
             const uint64_t child = row_id;
-            if (!visited.insert(child).second) {
+            if (visited.contains(child)) {
                 ++stats.cycles; // the same NID reached twice: a hierarchy table that is not a tree
                 continue;
             }
@@ -485,6 +513,15 @@ Status walk_folder_tree(const NidMap& nodes, BlockSource& blocks, uint64_t root_
                       .depth_capped; // max_depth is the deepest level this walk is allowed to enter
                 continue;
             }
+            if (options.max_folders && visited.size() >= options.max_folders) {
+                ++stats.stopped_early;
+                break;
+            }
+            if (retained) {
+                auto charge = retained->reserve(96, "folder.visited", child);
+                if (!charge.ok()) return charge;
+            }
+            visited.insert(child);
             children.push_back(child);
         }
         // Pushed in reverse so the folders come out in the order the hierarchy table lists them.
@@ -641,21 +678,28 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         if (entry.nid == kNidSearchManagementQueue)
             return; // The targeted queue pass below reads this non-heap node.
         if (entry.nid == 0x201) {
-            const auto data =
-                read_data_tree(blocks, entry.bid_data, report.profile, report.data_trees, failures);
+            std::vector<uint8_t> bytes;
+            uint64_t base = 0;
+            const auto data = stream_data_tree(
+                blocks, entry.bid_data, report.profile, report.data_trees, failures,
+                [&](ByteView part) -> Status {
+                    if (options.cancel && options.cancel())
+                        return make_error(ErrorKind::kUnsupported, "browse.canceled", part.base());
+                    if (part.size() > (16u << 20) - bytes.size())
+                        return make_error(ErrorKind::kUnsupported, "SAL.limit", part.base());
+                    if (budget) {
+                        auto reserved = budget->reserve(4 * part.size(), "SAL.workspace", part.base());
+                        if (!reserved.ok()) return reserved;
+                    }
+                    if (bytes.empty()) base = part.base();
+                    bytes.insert(bytes.end(), part.data(), part.data() + part.size());
+                    return {};
+                });
             if (!data.ok()) {
                 tally(report.errors, data.error());
                 report.findings.record(LtpFindingKind::kDecodeFailure, entry.nid, entry.bid_data,
                                        data.error().field, data.error().detail);
                 return;
-            }
-            std::vector<uint8_t> bytes;
-            uint64_t base = 0;
-            for (const auto& fragment : data.value()) {
-                const auto view = fragment.block.heap_node();
-                if (bytes.empty())
-                    base = view.base();
-                bytes.insert(bytes.end(), view.data(), view.data() + view.size());
             }
             auto sal = decode_search_activity_list(ByteView(bytes.data(), bytes.size(), base));
             if (!sal.ok()) {
@@ -670,9 +714,11 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         }
 
         NodeHeap node;
+        util::ByteBudget scratch(budget ? budget->remaining() : (512ull << 20));
         if (open_node(blocks, report.profile, entry.nid, entry.bid_data, node, report.heap,
                       report.data_trees, report.errors, &report.findings,
-                      failures) != NodeOpen::kOk) {
+                      failures, &scratch) != NodeOpen::kOk) {
+            if (scratch.error()) failures.add(*scratch.error());
             return;
         }
         if (node.header.b_client_sig == kClientSigPc) {
@@ -767,6 +813,8 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
             report.findings.record(LtpFindingKind::kDecodeFailure, entry.nid, entry.bid_data,
                                    rows.error().field, rows.error().detail);
         }
+        if (rows.ok() && stats.stopped_early)
+            ++report.tcs.failed;
         if (here > report.tcs.max_rows) {
             report.tcs.max_rows = here;
         }
@@ -849,6 +897,8 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
             uint64_t base = 0;
             auto data = stream_data_tree(other, smq.value().bid_data, report.profile,
                 report.data_trees, failures, [&](ByteView part) -> Status {
+                    if (options.cancel && options.cancel())
+                        return make_error(ErrorKind::kUnsupported, "browse.canceled", part.base());
                     if (part.size() > kQueueMaxItems * kSudSize - bytes.size())
                         return util::make_error(util::ErrorKind::kUnsupported, "SMQ.workspace",
                                                 part.base(), part.size());
@@ -861,6 +911,7 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
                     return {};
                 });
             if (!data.ok()) {
+                if (data.error().field == "browse.canceled") return data.error();
                 tally(report.errors, data.error());
                 report.findings.record(LtpFindingKind::kDecodeFailure, smq.value().nid,
                     smq.value().bid_data, data.error().field, data.error().detail);
@@ -889,10 +940,14 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     }
 
     if (options.build_folders) {
+        auto folders = options.folders;
+        if (options.cancel) folders.cancel = options.cancel;
+        folders.workspace = budget;
         const Status tree =
-            walk_folder_tree(nodes, other, kNidRootFolder, options.folders, report.profile,
+            walk_folder_tree(nodes, other, kNidRootFolder, folders, report.profile,
                              report.folders, report.folder_stats, failures);
         if (!tree.ok()) {
+            if (tree.error().kind == ErrorKind::kUnsupported) return tree.error();
             tally(report.errors, tree.error());
             failures.add(tree.error());
             report.findings.record(LtpFindingKind::kDecodeFailure, kNidRootFolder, 0,
@@ -917,7 +972,7 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         NodeOpen opened = NodeOpen::kUnreadable;
         if (ref.value().bid_data != 0) {
             opened = open_node(other, report.profile, ref.value().nid, ref.value().bid_data, node,
-                               targeted, report.data_trees, report.errors, nullptr, failures);
+                               targeted, report.data_trees, report.errors, nullptr, failures, budget);
         }
         if (ref.value().bid_data == 0) {
             report.dump_error = make_error(ErrorKind::kUnsupported, "NBTENTRY.bidData", 0, dump.nid,
@@ -1025,6 +1080,8 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
 
     // Every use above is done, so the map the walk built moves into the report for the layer above.
     report.nodes = std::move(nodes);
+    if (budget && budget->error()) return *budget->error();
+    report.index_workspace_bytes = index_workspace.used();
     report.failure_total = failures.total();
     report.failures = failures.failures();
     // A data tree counts its findings in its own tally; the report's error table is where the
@@ -1038,7 +1095,8 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     // structure the literature names but this reader does not decode is not a failure -- it is
     // itemized in `findings` and has to be justified in the milestone evidence, which is what the
     // old "HNPAGEMAP.cAlloc 1 next to RESULT: clean" hid.
-    report.clean = report.failure_total == 0 && report.findings.decode_failures == 0;
+    report.clean = report.failure_total == 0 && report.findings.decode_failures == 0 &&
+                   !report.folder_stats.stopped_early && !report.folder_stats.depth_capped;
     return report;
 }
 

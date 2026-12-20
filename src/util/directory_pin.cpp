@@ -1,4 +1,5 @@
 #include "ost2pst/util/directory_pin.h"
+#include "ost2pst/util/windows_filename.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -17,6 +18,16 @@ DataError bad_path(const char* field) {
     return make_error(ErrorKind::kBadField, field, 0, 0, "invalid output or work path");
 }
 #ifdef _WIN32
+// Only allow filesystem paths in the extended Win32 namespace.
+bool disk_path(std::wstring_view path) {
+    if (path.starts_with(L"\\\\.\\") || path.starts_with(L"\\??\\")) return false;
+    if (!path.starts_with(L"\\\\?\\")) return true;
+    path.remove_prefix(4);
+    if (path.size() > 4 && _wcsnicmp(path.data(), L"UNC\\", 4) == 0)
+        return path[4] != L'\\' && path.find(L'\\', 4) != path.npos;
+    return path.size() >= 3 && path[1] == L':' && path[2] == L'\\' &&
+           ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z'));
+}
 DataError io(const char* field) {
     return make_error(ErrorKind::kIo, field, 0, GetLastError(), "Windows path operation failed");
 }
@@ -52,10 +63,22 @@ void DirectoryPin::close() {
 
 Result<DirectoryPin> DirectoryPin::open(const std::wstring& path, bool resolve_link) {
 #ifdef _WIN32
+    std::wstring native = path;
+    std::replace(native.begin(), native.end(), L'/', L'\\');
+    if (native.find(L'\0') != native.npos || !disk_path(native))
+        return bad_path("DirectoryPin.path");
+    if (native.size() >= MAX_PATH && !native.starts_with(L"\\\\?\\")) {
+        std::error_code error;
+        auto full = std::filesystem::absolute(native, error).lexically_normal().wstring();
+        if (error || !disk_path(full)) return bad_path("DirectoryPin.path");
+        native = full.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + full.substr(2)
+                                           : L"\\\\?\\" + full;
+        if (!disk_path(native)) return bad_path("DirectoryPin.path");
+    }
     const DWORD flags =
         FILE_FLAG_BACKUP_SEMANTICS | (resolve_link ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
     HANDLE handle =
-        CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        CreateFileW(native.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                     OPEN_EXISTING, flags, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return io("DirectoryPin.open");
@@ -124,19 +147,13 @@ Result<OutputLocation> output_location(const std::wstring& output) {
     const std::wstring leaf = requested.filename().wstring();
     if (leaf.empty() || leaf.back() == L'.' || leaf.back() == L' ' ||
         leaf.find_first_of(L":<>\"/\\|?*") != std::wstring::npos ||
-        std::any_of(leaf.begin(), leaf.end(), [](wchar_t c) { return c < 32; }))
+        std::any_of(leaf.begin(), leaf.end(), [](wchar_t c) { return c < 32 || c == 127; }))
         return bad_path("output.filename");
     std::error_code error;
     auto absolute = std::filesystem::absolute(requested, error);
     if (error)
         return make_error(ErrorKind::kIo, "output.absolute", 0, error.value(), error.message());
-    std::wstring stem = leaf.substr(0, leaf.find(L'.'));
-    for (auto& c : stem)
-        if (c >= L'a' && c <= L'z')
-            c -= L'a' - L'A';
-    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
-        (stem.size() == 4 && (stem.substr(0, 3) == L"COM" || stem.substr(0, 3) == L"LPT") &&
-         stem[3] >= L'1' && stem[3] <= L'9'))
+    if (windows_device_name(leaf))
         return bad_path("output.filename");
     auto parent = DirectoryPin::open(absolute.parent_path().wstring(), true);
     if (!parent.ok())

@@ -53,7 +53,7 @@ Result<BlockBytes> FileBlockSource::block(uint64_t bid) {
     }
     held_ = data.take();
     return BlockBytes{ByteView(held_.data.data(), held_.data.size(), held_.ib), held_.internal,
-                      held_.compressed};
+                      held_.compressed, held_.uncompressed_cb};
 }
 
 NodeOpen open_node(BlockSource& blocks, ndb::FileProfile profile, uint64_t nid, uint64_t bid,
@@ -96,7 +96,7 @@ NodeOpen open_node(BlockSource& blocks, ndb::FileProfile profile, uint64_t nid, 
     }
 
     const ByteView view(node.bytes.data(), node.bytes.size(), node.ib);
-    Result<HnBlock> payload = read_hn_block(view, raw.value().compressed);
+    Result<HnBlock> payload = read_hn_block(view, raw.value());
     if (!payload.ok()) {
         ++counters.blocks_failed;
         tally(errors, payload.error());

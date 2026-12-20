@@ -40,6 +40,7 @@ class NodeValueSource : public ValueSource {
                     ndb::FailureLog& failures);
 
     util::Result<util::ByteView> value(uint32_t hnid) override;
+    util::Result<util::ByteView> value(uint32_t hnid, uint64_t max_bytes);
     util::Result<uint64_t> stream(uint32_t hnid, const DataVisitor& visitor) override;
 
     uint64_t heap_hits = 0;

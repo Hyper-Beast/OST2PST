@@ -364,10 +364,10 @@ Status replay(const writer::StagingJournal& journal, const msg::MailboxManifest&
     return {};
 }
 
-Status verify_candidate(const std::wstring& path, uint64_t size,
+Status verify_candidate(const writer::Publication& publication, uint64_t size,
                         const msg::MailboxManifest& manifest, const msg::OutcomeLedger& ledger,
                         std::shared_ptr<util::Workspace> resources, bool outlook_compatibility) {
-    auto opened = util::FileReader::open(path);
+    auto opened = publication.candidate_reader();
     if (!opened.ok())
         return opened.error();
     const auto& file = opened.value();
@@ -429,6 +429,10 @@ Status verify_candidate(const std::wstring& path, uint64_t size,
         const auto& value = extracted.value();
         if (value.fatal_io)
             return *value.fatal_io;
+        if (value.workspace_error)
+            return *value.workspace_error;
+        if (spool.io_error())
+            return *spool.io_error();
         const msg::ItemPopulation observed{value.attachments_embedded, value.recipients_read,
                                            value.attachments_read, value.attachments_opaque,
                                            value.payload_bytes};
@@ -857,15 +861,14 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         if (!closed.ok())
             return closed.error();
         observe(FullPoint::kVerificationOpen);
-        auto verified =
-            verify_candidate(publication.path(writer::PublicationArtifact::kPst), candidate_size,
-                             manifest, ledger, resources, outlook_compatibility);
-        if (!verified.ok())
-            return verified.error();
-        observe(FullPoint::kVerified);
         auto reopened = publication.reopen_candidate();
         if (!reopened.ok())
             return reopened.error();
+        auto verified = verify_candidate(publication, candidate_size, manifest, ledger, resources,
+                                         outlook_compatibility);
+        if (!verified.ok())
+            return verified.error();
+        observe(FullPoint::kVerified);
         auto stable = file.identity();
         if (!stable.ok())
             return stable.error();

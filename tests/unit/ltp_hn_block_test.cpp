@@ -7,6 +7,7 @@
 
 #include "ost2pst/ltp/hn.h"
 #include "ost2pst/ltp/hn_block.h"
+#include "ost2pst/ltp/nid_map.h"
 #include "ost2pst/util/byte_view.h"
 #include "ost2pst/util/status.h"
 #include "test_support.h"
@@ -98,6 +99,13 @@ void check_raw_block() {
 }
 
 void check_compressed_block() {
+    ost2pst::ltp::BlockBytes source{view_of(kCompressedHeapNode, sizeof(kCompressedHeapNode)),
+                                    false, true, kBlockSize};
+    TEST_CHECK(read_hn_block(source.view, source).ok());
+    source.uncompressed_cb = kBlockSize - 1;
+    TEST_CHECK(!read_hn_block(source.view, source).ok());
+    source.uncompressed_cb = kBlockSize + 1;
+    TEST_CHECK(!read_hn_block(source.view, source).ok());
     Result<HnBlock> block = read_hn_block(view_of(kCompressedHeapNode, sizeof(kCompressedHeapNode)), true);
     TEST_OK(block, "compressed block");
     if (!block.ok()) {

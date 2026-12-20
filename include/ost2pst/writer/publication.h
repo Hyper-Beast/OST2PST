@@ -34,6 +34,8 @@ class Publication {
     // Allows the independent reader to open the reserved candidate; reopen verifies its identity.
     util::Status close_candidate();
     util::Status reopen_candidate();
+    // Verify through a read-only duplicate while retaining exclusive ownership for sealing.
+    util::Result<util::FileReader> candidate_reader() const { return files_[0].read_back(); }
     // Caller completes internal verification and source-stability checks before sealing.
     util::Status mark_ready();
     util::Status publish_one(PublicationArtifact artifact);

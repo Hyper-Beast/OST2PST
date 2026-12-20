@@ -5,6 +5,7 @@
 
 #include "internal/take.h"
 #include "ost2pst/ltp/hn_block.h"
+#include "ost2pst/ndb/layout.h"
 
 namespace ost2pst::ltp {
 
@@ -116,11 +117,12 @@ Result<SubnodeRef> descend_subnode(uint64_t bid_sub, uint64_t wanted, uint64_t l
     std::vector<uint64_t> visited;
 
     for (uint64_t depth = 0; depth <= kMaxSubnodeDepth; ++depth) {
-        if (std::find(visited.begin(), visited.end(), bid) != visited.end()) {
+        const auto identity = ndb::bid_lookup_key(bid);
+        if (std::find(visited.begin(), visited.end(), identity) != visited.end()) {
             return make_error(ErrorKind::kBadField, "SUBNODE.bid", 0, bid,
                               "the subnode chain visits the same block twice");
         }
-        visited.push_back(bid);
+        visited.push_back(identity);
 
         Result<BlockBytes> raw = source.block(bid);
         if (!raw.ok()) {
@@ -137,7 +139,7 @@ Result<SubnodeRef> descend_subnode(uint64_t bid_sub, uint64_t wanted, uint64_t l
         }
         // An OST compresses subnode blocks the same way it compresses data blocks, so the answer comes
         // from the same place here as it does for a data block: what the index says about the block.
-        Result<HnBlock> block = read_hn_block(raw.value().view, raw.value().compressed);
+        Result<HnBlock> block = read_hn_block(raw.value().view, raw.value());
         if (!block.ok()) {
             ++stats.blocks_bad;
             failures.add(block.error());
@@ -179,9 +181,10 @@ Result<SubnodeRef> descend_subnode(uint64_t bid_sub, uint64_t wanted, uint64_t l
             Result<ByteView> view = bytes.sub(info.entries_ib + i * info.entry_size,
                                              static_cast<size_t>(info.entry_size));
             if (!view.ok()) {
-                ++stats.entries_skipped;
+                stats.entries_skipped += info.c_ent - i;
                 failures.add(view.error());
-                continue;
+                stats.stopped_early = true;
+                break;
             }
             if (info.c_level == 0) {
                 Result<SlEntry> entry = decode_sl_entry(view.value());
@@ -291,16 +294,21 @@ Result<std::vector<SubnodeRef>> walk_subnode_entries(uint64_t bid_sub, BlockSour
     uint64_t scanned = 0;
 
     while (!pending.empty()) {
+        if (scanned >= kMaxSubnodeEntries) {
+            stats.stopped_early = true;
+            break;
+        }
         const SubnodeBranch branch = pending.back();
         pending.pop_back();
-        if (std::find(visited.begin(), visited.end(), branch.bid) != visited.end()) {
+        const auto key = ndb::bid_lookup_key(branch.bid);
+        if (std::find(visited.begin(), visited.end(), key) != visited.end()) {
             // A block reached twice is a cycle in this node's BTree, not a second copy of the list.
             failures.add(branch.bid, "SUBNODE.bid", branch.bid,
                          "the subnode BTree visits the same block twice");
             stats.stopped_early = true;
             continue;
         }
-        visited.push_back(branch.bid);
+        visited.push_back(key);
         if (branch.depth > kMaxSubnodeDepth) {
             // [MS-PST] 2.2.2.8.3.3.2: SIBLOCKs chain SLBLOCKs, so a chain deeper than the cap is not a
             // real node's list. The entries under it are missing from the answer, which stopped_early says.
@@ -327,7 +335,7 @@ Result<std::vector<SubnodeRef>> walk_subnode_entries(uint64_t bid_sub, BlockSour
         if (!flagged_internal) {
             ++stats.blocks_not_internal;
         }
-        Result<HnBlock> block = read_hn_block(raw.value().view, raw.value().compressed);
+        Result<HnBlock> block = read_hn_block(raw.value().view, raw.value());
         if (!block.ok()) {
             ++stats.blocks_bad;
             if (branch.bid == bid_sub) {
@@ -373,9 +381,10 @@ Result<std::vector<SubnodeRef>> walk_subnode_entries(uint64_t bid_sub, BlockSour
             Result<ByteView> view = bytes.sub(info.entries_ib + i * info.entry_size,
                                              static_cast<size_t>(info.entry_size));
             if (!view.ok()) {
-                ++stats.entries_skipped;
+                stats.entries_skipped += info.c_ent - i;
                 failures.add(view.error());
-                continue;
+                stats.stopped_early = true;
+                break;
             }
             if (info.c_level == 0) {
                 Result<SlEntry> entry = decode_sl_entry(view.value());

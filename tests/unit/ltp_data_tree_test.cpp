@@ -358,6 +358,15 @@ void check_shared_blocks() {
         TEST_ERROR(read_data_tree(blocks, kXblockBid, profile, counters, failures),
                    ErrorKind::kBadField, "XBLOCK.lcbTotal",
                    "lcbTotal must count each reference, not just unique data");
+        uint64_t delivered = 0;
+        auto result = ost2pst::ltp::stream_data_tree(
+            blocks, kXblockBid, profile, counters, failures,
+            [&](ByteView view) -> ost2pst::util::Status {
+                delivered += view.size();
+                return {};
+            });
+        TEST_ERROR(result, ErrorKind::kBadField, "XBLOCK.lcbTotal", "reject before callback");
+        TEST_EQ(delivered, 4u, "never expose the excess bytes to a stream consumer");
     }
 }
 

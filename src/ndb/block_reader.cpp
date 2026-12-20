@@ -147,6 +147,10 @@ Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile p
     // BBTENTRY slot -- probe.cpp compares the two on every block. MS-PST describes no block
     // compression at all, so a PST-profile block has no such slot and is read as its own bytes.
     block.uncompressed_cb = trailer.ost_uncompressed_cb;
+    if (profile == FileProfile::kOst &&
+        (!block.uncompressed_cb || block.uncompressed_cb > block_max_cb(profile)))
+        return make_error(ErrorKind::kBadField, "BLOCKTRAILER.ostUncompressedCb", trailer_at,
+                          block.uncompressed_cb);
     block.compressed = profile == FileProfile::kOst && trailer.ost_uncompressed_cb != trailer.cb;
     buffer.resize(trailer.cb);
     if (permuted) {
