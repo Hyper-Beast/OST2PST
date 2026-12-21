@@ -178,9 +178,64 @@ Status describe(Item& item, const msg::SubsetReport& r, bool compare) {
     }
     return {};
 }
+// Temporary within a single binary. No addresses, paths or durable state.
+struct ItemHeader {
+    uint64_t delivery, bytes;
+    uint32_t nid, parent, senderUnits, digestBytes;
+    uint32_t associated, readable;
+};
 } // namespace
+Status ItemList::append(const Item& m) {
+    if (m.sender.size() > 131073 || m.fingerprint.size() > 64)
+        return bad("archive.metadata_limit", m.nid);
+    ItemHeader h{m.delivery,
+                 m.bytes,
+                 m.nid,
+                 m.parent,
+                 uint32_t(m.sender.size()),
+                 uint32_t(m.fingerprint.size()),
+                 m.associated,
+                 m.readable};
+    auto st = records->append({reinterpret_cast<const uint8_t*>(&h), sizeof h});
+    if (st.ok() && h.senderUnits)
+        st = records->append(
+            {reinterpret_cast<const uint8_t*>(m.sender.data()), h.senderUnits * sizeof(char16_t)});
+    if (st.ok() && h.digestBytes)
+        st = records->append(
+            {reinterpret_cast<const uint8_t*>(m.fingerprint.data()), h.digestBytes});
+    if (st.ok())
+        ++count;
+    return st;
+}
+Result<Item> ItemList::next(uint64_t& cursor) const {
+    if (cursor >= records->size())
+        return bad("archive.cursor", cursor);
+    ItemHeader h{};
+    auto read = [&](void* target, size_t n) {
+        auto status = records->read_at(cursor, static_cast<uint8_t*>(target), n);
+        if (status.ok())
+            cursor += n;
+        return status;
+    };
+    auto st = read(&h, sizeof h);
+    if (!st.ok())
+        return st.error();
+    if (h.senderUnits > 131073 || (h.digestBytes && h.digestBytes != 64))
+        return bad("archive.metadata_limit", h.nid);
+    Item item{h.nid, h.parent, h.associated != 0, h.delivery, h.bytes};
+    item.readable = h.readable != 0;
+    item.sender.resize(h.senderUnits);
+    item.fingerprint.resize(h.digestBytes);
+    if (h.senderUnits)
+        st = read(item.sender.data(), h.senderUnits * sizeof(char16_t));
+    if (st.ok() && h.digestBytes)
+        st = read(item.fingerprint.data(), h.digestBytes);
+    if (!st.ok())
+        return st.error();
+    return item;
+}
 Result<Source> inspect(const FileReader& file, const std::wstring& scratch, bool compare,
-                       const Check& check, size_t ordinal) {
+                       const Check& check, size_t ordinal, std::shared_ptr<Workspace> pool) {
     auto read = index_source(file);
     if (!read.ok())
         return read.error();
@@ -189,7 +244,7 @@ Result<Source> inspect(const FileReader& file, const std::wstring& scratch, bool
     if (!built.ok())
         return built.error();
     auto& m = built.value();
-    Source result;
+    Source result(pool ? std::move(pool) : std::make_shared<Workspace>(scratch, 32ull << 20));
     auto hash = sha256_file(file, [&](auto n, auto) { return check("hash", ordinal, n); });
     if (!hash.ok())
         return hash.error();
@@ -258,7 +313,9 @@ Result<Source> inspect(const FileReader& file, const std::wstring& scratch, bool
         auto done = describe(item, r, compare);
         if (!done.ok())
             return done.error();
-        result.items.push_back(std::move(item));
+        auto added = result.items.append(item);
+        if (!added.ok())
+            return added.error();
     }
     return result;
 }
@@ -383,7 +440,12 @@ Status Projection::build() {
                 return st;
         }
         size_t skipped = 0;
-        for (auto& item : src.items) {
+        uint64_t cursor = 0;
+        for (size_t j = 0; j < src.items.size(); ++j) {
+            auto entry = src.items.next(cursor);
+            if (!entry.ok())
+                return entry.error();
+            auto& item = entry.value();
             if (s.duplicates.contains(item.nid)) {
                 auto to = s.duplicates.at(item.nid);
                 if (s.items.contains(item.nid) || item.fingerprint.empty() || !known.contains(to) ||

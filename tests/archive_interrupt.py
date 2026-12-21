@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def run(dst, action, expected=0, binary=exe):
         result = subprocess.run([binary,src,dst,action],timeout=30)
         assert result.returncode == expected, (action,result.returncode)
+        assert not list(root.glob('scratch-pages-*.tmp'))
     baseline = root / 'baseline.pst'
     run(baseline,'normal')
     other = root / 'different.exe'
