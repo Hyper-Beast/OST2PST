@@ -155,7 +155,15 @@ Result<OutputLocation> output_location(const std::wstring& output) {
         return make_error(ErrorKind::kIo, "output.absolute", 0, error.value(), error.message());
     if (windows_device_name(leaf))
         return bad_path("output.filename");
-    auto parent = DirectoryPin::open(absolute.parent_path().wstring(), true);
+    auto directory = absolute.parent_path().wstring();
+    // MSVC treats the drive in an extended path as a component. For a file
+    // directly under a drive root, parent_path() therefore drops the required
+    // separator after the colon. Preserve it only for an absolute disk path.
+    const auto& native = absolute.native();
+    if (directory.size() == 6 && directory.starts_with(L"\\\\?\\") &&
+        native.size() > 6 && native[6] == L'\\' && disk_path(native))
+        directory.push_back(L'\\');
+    auto parent = DirectoryPin::open(directory, true);
     if (!parent.ok())
         return parent.error();
     OutputLocation result;

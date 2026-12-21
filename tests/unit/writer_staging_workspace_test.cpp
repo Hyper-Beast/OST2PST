@@ -374,6 +374,30 @@ void check_alias_and_output_refusals() {
     }
 }
 
+#ifdef _WIN32
+void check_drive_root_binding() {
+    // Only pin the parent. No permission to create files in a drive root is needed.
+    const auto root = std::filesystem::current_path().root_path();
+    if (root.root_name().wstring().size() != 2)
+        return;
+    const auto leaf = L"root target \u90ae\u4ef6.pst";
+    auto first = output_location((root / leaf).wstring());
+    TEST_OK(first, "pin a drive-root destination");
+    if (!first.ok())
+        return;
+    // create_ready and resume_ready pass this canonical path back to open().
+    auto again = output_location(first.value().path);
+    TEST_OK(again, "reopen an extended drive-root destination");
+    if (again.ok()) {
+        TEST_CHECK(again.value().binding == first.value().binding);
+        TEST_CHECK(again.value().parent.identity().same_file(first.value().parent.identity()));
+    }
+    const auto drive = L"\\\\?\\" + root.root_name().wstring();
+    TEST_CHECK(!DirectoryPin::open(drive).ok());
+    TEST_CHECK(!output_location(drive + leaf).ok());
+}
+#endif
+
 void check_bad_paths() {
     Fixture fixture;
     for (const auto* name : {L"NUL", L"con.txt", L"bad.", L"bad ", L"bad:stream", L".."}) {
@@ -409,6 +433,7 @@ int main() {
     check_corruption_preserves_state();
 #ifdef _WIN32
     check_directory_aliases();
+    check_drive_root_binding();
 #endif
     check_alias_and_output_refusals();
     check_bad_paths();
