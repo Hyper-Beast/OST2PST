@@ -12,6 +12,7 @@
 #include <set>
 #include <sstream>
 
+#include "archive_internal.h"
 #include "gui_events.h"
 #include "read_only.h"
 #include "recovery_compatibility.h"
@@ -196,11 +197,10 @@ struct FolderState {
     std::vector<size_t> normal, associated;
     bool normal_contents_preserved = true;
 };
-Result<std::map<uint32_t, FolderState>> folders(const ltp::LtpReadReport& census,
-                                                ltp::BlockSource& blocks,
-                                                const msg::MailboxManifest& manifest,
-                                                const msg::OutcomeLedger& ledger,
-                                                std::shared_ptr<util::Workspace> resources) {
+Result<std::map<uint32_t, FolderState>>
+folders(const ltp::LtpReadReport& census, ltp::BlockSource& blocks,
+        const msg::MailboxManifest& manifest, const msg::OutcomeLedger& ledger,
+        std::shared_ptr<util::Workspace> resources, const archive::Projection* projection) {
     std::map<uint32_t, FolderState> result;
     auto retained = std::make_shared<util::MemoryReservation>(resources->memory);
     util::ValueSpool spool(resources);
@@ -218,46 +218,72 @@ Result<std::map<uint32_t, FolderState>> folders(const ltp::LtpReadReport& census
     options.spool = &spool;
     options.workspace = resources;
     options.workspace_budget = std::max<uint64_t>(512ull << 20, resources->memory->limit());
-    for (const auto& folder : manifest.folders) {
-        auto extracted = msg::extract_folder(census, blocks, folder.source_nid, options);
-        if (!extracted.ok())
-            return extracted.error();
-        if (extracted.value().fatal_io)
-            return *extracted.value().fatal_io;
-        if (extracted.value().workspace_error)
-            return *extracted.value().workspace_error;
-        if (!extracted.value().folder.pc_read || extracted.value().unreadable_values != 0 ||
-            extracted.value().named_unresolved != 0)
-            return invalid("full.folder_read", folder.source_nid,
-                           "folder content is unavailable; hierarchy cannot be published")
-                .error();
-        auto emitted = msg::build_emit_folder(extracted.value().folder, manifest.registry);
-        if (!emitted.ok())
-            return emitted.error();
-        auto value = emitted.take();
-        if (value.report.values_dropped != 0 || value.report.named_unresolved != 0)
-            return invalid("full.folder_emission", folder.source_nid, "folder properties lost")
-                .error();
-        auto reserved =
-            reserve(2 * sizeof(FolderState) + 128 + 4 * value.folder.name.capacity() +
-                        2 * value.folder.properties.capacity() * sizeof(writer::ContentProperty),
-                    "full.folder_workspace", folder.source_nid);
-        if (!reserved.ok())
-            return reserved.error();
-        for (const auto& property : value.folder.properties) {
-            reserved = reserve(2 * property.value.capacity() + 128, "full.folder_workspace",
-                               folder.source_nid);
+    auto read_folders = [&](const ltp::LtpReadReport& input, ltp::BlockSource& source_blocks,
+                            size_t ordinal) -> Status {
+        for (const auto& folder : manifest.folders) {
+            auto nid = folder.source_nid;
+            if (projection) {
+                auto& origin = projection->origins.at(folder.output_nid);
+                if (origin.source != ordinal)
+                    continue;
+                nid = origin.nid;
+            }
+            auto extracted = msg::extract_folder(input, source_blocks, nid, options);
+            if (!extracted.ok())
+                return extracted.error();
+            if (extracted.value().fatal_io)
+                return *extracted.value().fatal_io;
+            if (extracted.value().workspace_error)
+                return *extracted.value().workspace_error;
+            if (!extracted.value().folder.pc_read || extracted.value().unreadable_values != 0 ||
+                extracted.value().named_unresolved != 0)
+                return invalid("full.folder_read", folder.source_nid,
+                               "folder content is unavailable; hierarchy cannot be published")
+                    .error();
+            auto emitted = msg::build_emit_folder(extracted.value().folder, manifest.registry);
+            if (!emitted.ok())
+                return emitted.error();
+            auto value = emitted.take();
+            if (value.report.values_dropped != 0 || value.report.named_unresolved != 0)
+                return invalid("full.folder_emission", folder.source_nid, "folder properties lost")
+                    .error();
+            auto reserved = reserve(
+                2 * sizeof(FolderState) + 128 + 4 * value.folder.name.capacity() +
+                    2 * value.folder.properties.capacity() * sizeof(writer::ContentProperty),
+                "full.folder_workspace", folder.source_nid);
             if (!reserved.ok())
                 return reserved.error();
+            for (const auto& property : value.folder.properties) {
+                reserved = reserve(2 * property.value.capacity() + 128, "full.folder_workspace",
+                                   folder.source_nid);
+                if (!reserved.ok())
+                    return reserved.error();
+            }
+            FolderState state;
+            state.reservation = retained;
+            state.summary.nid = folder.output_nid;
+            state.summary.parent_nid = folder.output_parent;
+            state.summary.name = folder.output_parent == writer::kNidIpmsubtree ? u"Imported OST"
+                                                                                : value.folder.name;
+            state.properties = std::move(value.folder.properties);
+            if (projection) {
+                state.summary.name = projection->labels.at(folder.output_nid);
+                state.normal_contents_preserved = false;
+            }
+            result.emplace(folder.output_nid, std::move(state));
         }
-        FolderState state;
-        state.reservation = retained;
-        state.summary.nid = folder.output_nid;
-        state.summary.parent_nid = folder.output_parent;
-        state.summary.name =
-            folder.output_parent == writer::kNidIpmsubtree ? u"Imported OST" : value.folder.name;
-        state.properties = std::move(value.folder.properties);
-        result.emplace(folder.output_nid, std::move(state));
+        return {};
+    };
+    if (projection) {
+        for (size_t i = 0; i < projection->plan.sources.size(); ++i) {
+            auto s = projection->visit(i, [&](auto& c, auto& b) { return read_folders(c, b, i); });
+            if (!s.ok())
+                return s.error();
+        }
+    } else {
+        auto s = read_folders(census, blocks, 0);
+        if (!s.ok())
+            return s.error();
     }
     for (const auto& [source, committed] : ledger.items()) {
         (void)source;
@@ -475,11 +501,17 @@ Status reports(writer::Publication& publication, const writer::StagingWorkspace&
                const writer::StagingJournal& journal, const msg::MailboxManifest& manifest,
                const msg::OutcomeLedger& ledger, const msg::InvocationAttempts& attempts,
                uint64_t recovered, bool complete, const writer::StagedAssemblyStats& assembly,
-               Clock::time_point start, bool resumed, std::shared_ptr<util::Workspace> resources) {
+               Clock::time_point start, bool resumed, std::shared_ptr<util::Workspace> resources,
+               const archive::Projection* projection) {
     auto& items = publication.file(writer::PublicationArtifact::kItems);
     auto reset = items.resize(0);
     if (!reset.ok())
         return reset;
+    if (projection) {
+        auto s = projection->report(items, ledger);
+        if (!s.ok())
+            return s;
+    }
     for (const auto& [source, committed] : ledger.items()) {
         (void)source;
         auto loaded = writer::read_staged_plan(journal, committed.record, resources);
@@ -588,39 +620,50 @@ Status reports(writer::Publication& publication, const writer::StagingWorkspace&
 
 Result<int> convert(const std::wstring& input, const std::wstring& output, bool resume,
                     Clock::time_point start, const FullConversionHooks& hooks, bool& input_phase,
-                    GuiEvents& events, bool allow_low_space, bool outlook_compatibility) {
+                    GuiEvents& events, bool allow_low_space, bool outlook_compatibility,
+                    archive::Projection* projection = nullptr) {
     const auto observe = [&](FullPoint point) {
         if (hooks.phase)
             hooks.phase(point);
     };
     Progress progress(start, events);
     progress.show("identity", nullptr, 0, 0, true);
-    auto opened = util::FileReader::open_stable(input);
-    if (!opened.ok())
-        return opened.error();
-    auto file = opened.take();
-    auto valid = validate_input(file);
-    if (!valid.ok())
-        return valid.error();
-    if (!resume && !allow_low_space) {
-        input_phase = false;
-        auto checked = util::conversion_space(file.size(), output);
-        if (!checked.ok())
-            return checked.error();
-        const auto room = checked.value();
-        if (room.available < room.suggested)
-            return util::make_error(ErrorKind::kIo, "full.low_space", 0, room.available,
-                                    "estimated bytes for workspace and PST: " + std::to_string(room.suggested) +
-                                    "; available bytes: " + std::to_string(room.available) +
-                                    ". Choose another drive or explicitly pass --allow-low-space.");
-        input_phase = true;
+    util::FileReader file;
+    util::Result<util::FileIdentity> original(util::FileIdentity{});
+    writer::ConversionIdentity identity;
+    ltp::LtpReadReport census;
+    msg::MailboxManifest manifest;
+    if (!projection) {
+        auto opened = util::FileReader::open_stable(input);
+        if (!opened.ok())
+            return opened.error();
+        file = opened.take();
+        auto valid = validate_input(file);
+        if (!valid.ok())
+            return valid.error();
+        if (!resume && !allow_low_space) {
+            input_phase = false;
+            auto checked = util::conversion_space(file.size(), output);
+            if (!checked.ok())
+                return checked.error();
+            const auto room = checked.value();
+            if (room.available < room.suggested)
+                return util::make_error(
+                    ErrorKind::kIo, "full.low_space", 0, room.available,
+                    "estimated bytes for workspace and PST: " + std::to_string(room.suggested) +
+                        "; available bytes: " + std::to_string(room.available) +
+                        ". Choose another drive or explicitly pass --allow-low-space.");
+            input_phase = true;
+        }
+        original = file.identity();
+        if (!original.ok())
+            return original.error();
+        auto digest = util::sha256_file(file);
+        if (!digest.ok())
+            return digest.error();
+        identity.source_sha256 = digest.value();
+        identity.source_size = file.size();
     }
-    auto original = file.identity();
-    if (!original.ok())
-        return original.error();
-    auto digest = util::sha256_file(file);
-    if (!digest.ok())
-        return digest.error();
     input_phase = false;
     std::vector<wchar_t> module(32768);
     const auto length =
@@ -635,31 +678,39 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         return binary_digest.error();
     progress.show("index", nullptr, 0, 0, true);
     input_phase = true;
-    ltp::LtpReadOptions options;
-    options.scan_blocks = false;
-    options.build_folders = false;
-    options.index_workspace_budget = hooks.index_workspace_budget;
-    auto read = ltp::read_ltp(file, options);
-    if (!read.ok())
-        return read.error();
-    auto census = read.take();
-    if (census.refusal)
-        return *census.refusal;
-    auto built_manifest = msg::build_mailbox_manifest(census);
-    if (!built_manifest.ok())
-        return built_manifest.error();
-    auto manifest = built_manifest.take();
+    if (!projection) {
+        ltp::LtpReadOptions options;
+        options.scan_blocks = false;
+        options.build_folders = false;
+        options.index_workspace_budget = hooks.index_workspace_budget;
+        auto read = ltp::read_ltp(file, options);
+        if (!read.ok())
+            return read.error();
+        census = read.take();
+        if (census.refusal)
+            return *census.refusal;
+        auto built_manifest = msg::build_mailbox_manifest(census);
+        if (!built_manifest.ok())
+            return built_manifest.error();
+        manifest = built_manifest.take();
+        identity.source_profile = writer::staging_profile_tag(census.profile);
+        identity.options = {
+            {"mode", "full-v1"}, {"hierarchy", "imported-ost"}, {"search", "excluded"}};
+    } else {
+        manifest = std::move(projection->manifest);
+        auto& sources = projection->plan.sources;
+        identity.source_sha256 = projection->digest;
+        for (auto& s : sources)
+            identity.source_size += s.bytes;
+        identity.source_profile = writer::staging_profile_tag(sources.front().profile);
+        identity.options = {{"mode", "archive-v1"}, {"volume", std::to_string(projection->index)}};
+    }
     input_phase = false;
-    writer::ConversionIdentity identity;
-    identity.source_sha256 = digest.value();
-    identity.source_size = file.size();
-    identity.source_profile = writer::staging_profile_tag(census.profile);
     const uint64_t required_records = manifest.items.size() + manifest.folders.size() + 1;
     if (required_records > 1000000)
         return util::make_error(ErrorKind::kUnsupported, "full.record_budget", 0, required_records);
     identity.record_budget = static_cast<uint32_t>(std::max<uint64_t>(100000, required_records));
     identity.converter_sha256 = binary_digest.value();
-    identity.options = {{"mode", "full-v1"}, {"hierarchy", "imported-ost"}, {"search", "excluded"}};
     if (outlook_compatibility)
         identity.options.emplace("outlook_compatibility", "metadata-v1");
     writer::RunId id{};
@@ -695,7 +746,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         if (!cleaned.ok())
             std::fprintf(stderr, "conversion cleanup incomplete: %s\n",
                          util::format_error(cleaned.error()).c_str());
-        std::fprintf(events.enabled() ? stderr : stdout,
+        std::fprintf(events.enabled() || projection ? stderr : stdout,
                      "CONVERSION RESULT: %s\nrecovered=%llu attempted_normal=0 attempted_fai=0\n",
                      completed.exit_code == 0 ? "complete" : "incomplete",
                      static_cast<unsigned long long>(completed.terminal_items));
@@ -723,43 +774,82 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     ndb::BlockReadCounters counters;
     ndb::FailureLog failures(20);
     ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, counters, failures);
-    for (const auto& item : manifest.items) {
-        if (ledger.items().contains(item.source_nid))
-            continue;
-        if (publication.phase() != writer::PublicationPhase::kBuilding)
-            return invalid("full.ready_ledger", item.source_nid, "sealed publication is incomplete")
-                .error();
-        ++(item.associated ? attempts.associated : attempts.normal);
-        util::ValueSpool spool(resources);
-        msg::SubsetOptions extraction;
-        extraction.spool = &spool;
-        extraction.workspace = resources;
-        extraction.outlook_compatibility = outlook_compatibility;
-        extraction.workspace_budget = std::max<uint64_t>(512ull << 20, resources->memory->limit());
-        auto prepared = msg::prepare_item(census, blocks, item, manifest.registry, extraction);
-        if (!prepared.ok())
-            return prepared.error();
-        auto value = prepared.take();
-        observe(FullPoint::kItemPrepared);
-        auto details = msg::encode_item_outcome(value.outcome, value.row ? &*value.row : nullptr);
-        if (!details.ok())
-            return details.error();
-        auto metadata = details.take();
-        metadata.json = item_json(value);
-        const auto key = msg::item_outcome_key(item);
-        const size_t record = journal.records().size();
-        auto staged = writer::stage_plan(journal, key,
-                                         value.outcome.status == msg::ItemStatus::kConverted
-                                             ? writer::StagedOutcome::kConverted
-                                             : writer::StagedOutcome::kFailed,
-                                         value.content.plan, metadata, hooks.commit, resources);
-        if (!staged.ok())
-            return staged.error();
-        auto accepted = ledger.accept(record, key, value.outcome);
-        if (!accepted.ok())
-            return accepted.error();
-        observe(FullPoint::kItemCommitted);
-        progress.show("items", &ledger, manifest.items.size(), item.source_parent);
+    auto stage_items = [&](const ltp::LtpReadReport& input_index, ltp::BlockSource& input_blocks,
+                           size_t ordinal) -> Status {
+        for (const auto& item : manifest.items) {
+            auto local = item;
+            if (projection) {
+                auto& origin = projection->origins.at(item.output_nid);
+                if (origin.source != ordinal)
+                    continue;
+                local.source_nid = origin.nid;
+                local.source_parent = origin.parent;
+                auto tick = projection->check("item", ordinal, ledger.totals().terminal);
+                if (!tick.ok())
+                    return tick;
+            }
+            if (ledger.items().contains(item.source_nid))
+                continue;
+            if (publication.phase() != writer::PublicationPhase::kBuilding)
+                return invalid("full.ready_ledger", item.source_nid,
+                               "sealed publication is incomplete")
+                    .error();
+            ++(item.associated ? attempts.associated : attempts.normal);
+            util::ValueSpool spool(resources);
+            msg::SubsetOptions extraction;
+            extraction.spool = &spool;
+            extraction.workspace = resources;
+            extraction.outlook_compatibility = outlook_compatibility;
+            extraction.workspace_budget =
+                std::max<uint64_t>(512ull << 20, resources->memory->limit());
+            auto prepared =
+                msg::prepare_item(input_index, input_blocks, local, manifest.registry, extraction);
+            if (!prepared.ok())
+                return prepared.error();
+            auto value = prepared.take();
+            value.outcome.item = item;
+            observe(FullPoint::kItemPrepared);
+            auto details =
+                msg::encode_item_outcome(value.outcome, value.row ? &*value.row : nullptr);
+            if (!details.ok())
+                return details.error();
+            auto metadata = details.take();
+            value.outcome.item = local;
+            metadata.json = item_json(value);
+            value.outcome.item = item;
+            const auto key = msg::item_outcome_key(item);
+            const size_t record = journal.records().size();
+            auto staged = writer::stage_plan(journal, key,
+                                             value.outcome.status == msg::ItemStatus::kConverted
+                                                 ? writer::StagedOutcome::kConverted
+                                                 : writer::StagedOutcome::kFailed,
+                                             value.content.plan, metadata, hooks.commit, resources);
+            if (!staged.ok())
+                return staged.error();
+            auto accepted = ledger.accept(record, key, value.outcome);
+            if (!accepted.ok())
+                return accepted.error();
+            observe(FullPoint::kItemCommitted);
+            progress.show("items", &ledger, manifest.items.size(), item.source_parent);
+        }
+        return {};
+    };
+    if (projection) {
+        for (size_t i = 0; i < projection->plan.sources.size(); ++i) {
+            auto st = projection->visit(i, [&](auto& c, auto& b) { return stage_items(c, b, i); });
+            if (!st.ok())
+                return st.error();
+        }
+        for (auto& sel : projection->plan.volumes[projection->index].selections)
+            for (auto& [nid, to] : sel.duplicates) {
+                auto retained = projection->items.at(to.first).at(to.second);
+                if (ledger.items().at(retained).outcome.status != msg::ItemStatus::kConverted)
+                    return invalid("archive.retained_failed", nid, "retained item failed").error();
+            }
+    } else {
+        auto st = stage_items(census, blocks, 0);
+        if (!st.ok())
+            return st.error();
     }
     bool unsupported_coverage = false;
     for (const auto& entry : manifest.coverage)
@@ -770,7 +860,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
                           !unsupported_coverage;
     if (publication.phase() == writer::PublicationPhase::kBuilding) {
         progress.show("folders", &ledger, manifest.items.size(), 0, true);
-        auto states_result = folders(census, blocks, manifest, ledger, resources);
+        auto states_result = folders(census, blocks, manifest, ledger, resources, projection);
         if (!states_result.ok())
             return states_result.error();
         auto states = states_result.take();
@@ -857,6 +947,14 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
             return assembled.error();
         observe(FullPoint::kAssembled);
         const uint64_t candidate_size = candidate.size();
+        if (projection) {
+            auto limit = projection->plan.volumes[projection->index].limit;
+            if (projection->measured)
+                *projection->measured = candidate_size;
+            else if (limit && candidate_size > limit)
+                return invalid("archive.limit", candidate_size, "volume exceeds hard limit")
+                    .error();
+        }
         progress.show("verification", &ledger, manifest.items.size(), 0, true);
         auto closed = publication.close_candidate();
         if (!closed.ok())
@@ -870,16 +968,21 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         if (!verified.ok())
             return verified.error();
         observe(FullPoint::kVerified);
-        auto stable = file.identity();
-        if (!stable.ok())
-            return stable.error();
-        if (!original.value().same_file(stable.value()) ||
-            original.value().size != stable.value().size ||
-            original.value().last_write != stable.value().last_write)
-            return invalid("full.source_changed", 0, "stable source changed before publication")
-                .error();
-        auto reported = reports(publication, workspace, journal, manifest, ledger, attempts,
-                                recovered, complete, assembly, start, resume, resources);
+        if (projection && projection->measured)
+            return complete ? 0 : 3;
+        if (!projection) {
+            auto stable = file.identity();
+            if (!stable.ok())
+                return stable.error();
+            if (!original.value().same_file(stable.value()) ||
+                original.value().size != stable.value().size ||
+                original.value().last_write != stable.value().last_write)
+                return invalid("full.source_changed", 0, "stable source changed before publication")
+                    .error();
+        }
+        auto reported =
+            reports(publication, workspace, journal, manifest, ledger, attempts, recovered,
+                    complete, assembly, start, resume, resources, projection);
         if (!reported.ok())
             return reported.error();
         observe(FullPoint::kReportsWritten);
@@ -892,12 +995,35 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
             .error();
     }
     progress.show("publication", &ledger, manifest.items.size(), 0, true);
+    if (projection) {
+        for (size_t i = 0; i < projection->plan.sources.size(); ++i) {
+            auto valid = projection->access(i, [&](const util::FileReader& source) -> Status {
+                auto proof = util::sha256_file(
+                    source, [&](auto n, auto) { return projection->check("hash", i, n); });
+                if (!proof.ok())
+                    return proof.error();
+                if (proof.value() != projection->plan.sources[i].hash)
+                    return invalid("archive.changed", i, "source changed before publication");
+                return {};
+            });
+            if (!valid.ok())
+                return valid.error();
+        }
+        auto allowed = projection->check("publish", 0, projection->index);
+        if (!allowed.ok())
+            return allowed.error();
+    }
     for (const auto artifact :
          {writer::PublicationArtifact::kPst, writer::PublicationArtifact::kSummary,
           writer::PublicationArtifact::kItems}) {
         auto published = publication.publish_one(artifact);
         if (!published.ok())
             return published.error();
+        if (projection && artifact == writer::PublicationArtifact::kPst) {
+            auto tick = projection->check("published", 0, projection->index);
+            if (!tick.ok())
+                return tick.error();
+        }
         observe(artifact == writer::PublicationArtifact::kPst       ? FullPoint::kPstPublished
                 : artifact == writer::PublicationArtifact::kSummary ? FullPoint::kSummaryPublished
                                                                     : FullPoint::kItemsPublished);
@@ -912,7 +1038,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     if (!cleaned.ok())
         std::fprintf(stderr, "conversion cleanup incomplete: %s\n",
                      util::format_error(cleaned.error()).c_str());
-    std::fprintf(events.enabled() ? stderr : stdout,
+    std::fprintf(events.enabled() || projection ? stderr : stdout,
                  "CONVERSION RESULT: %s\nrecovered=%llu attempted_normal=%llu attempted_fai=%llu\n",
                  complete ? "complete" : "incomplete", static_cast<unsigned long long>(recovered),
                  static_cast<unsigned long long>(attempts.normal),
@@ -975,3 +1101,33 @@ int run_full(const std::wstring& input, const std::wstring& output, bool resume,
     return code;
 }
 } // namespace ost2pst::cli
+
+namespace ost2pst::archive {
+util::Result<int> write(const Plan& plan, size_t index, const std::wstring& output, bool resume,
+                        const Access& access, const Check& check, uint64_t* measured) {
+    Projection projection{plan, index, access, check, measured};
+    auto built = projection.build();
+    if (!built.ok())
+        return built.error();
+    for (size_t i = 0; i < plan.sources.size(); ++i) {
+        auto st = access(i, [&](const util::FileReader& f) -> util::Status {
+            auto hash = util::sha256_file(f, [&](auto n, auto) { return check("hash", i, n); });
+            if (!hash.ok())
+                return hash.error();
+            if (hash.value() != plan.sources[i].hash || f.size() != plan.sources[i].bytes)
+                return util::make_error(util::ErrorKind::kBadField, "archive.changed", 0, i);
+            return {};
+        });
+        if (!st.ok())
+            return st.error();
+    }
+    bool input = true;
+    cli::GuiEvents events(false);
+    cli::FullConversionHooks hooks;
+    hooks.before_candidate_write = [&](uint64_t offset, util::ByteView) {
+        return check("write", 0, offset);
+    };
+    return cli::convert({}, output, resume, std::chrono::steady_clock::now(), hooks, input, events,
+                        false, false, &projection);
+}
+} // namespace ost2pst::archive
