@@ -101,7 +101,16 @@ without a separate .NET or VC++ runtime installation. The wizard starts the same
 in a background process for conversion. Its DPI APIs require Windows 10 1607 or later.
 Native testing used Windows 11 x64. See the [Store MSIX build instructions](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
 
-## Outlook compatibility mode in 1.2.6.0
+## Changes in 1.2.7.0
+
+This release preserves repeated parts of a message or attachment stream during conversion.
+It checks nested block lengths before copying data and verifies the PST through the same
+file handle used to write it. It also fixes reopening output paths at a Windows drive root.
+
+Finish interrupted conversions with the original executable before upgrading. Keep the source
+copy and the destination work directory together with the original options.
+
+## Outlook compatibility mode
 
 Try **Outlook compatibility mode (experimental)** only if Outlook cannot open or browse the
 PST correctly or SCANPST reports structural errors. Keep the OST and first PST, then choose

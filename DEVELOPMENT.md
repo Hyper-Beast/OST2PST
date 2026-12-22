@@ -642,6 +642,21 @@ exit 2; corruption, findings and incomplete conversion exit 3. Source-phase prov
 the CLI rather than guessing error classes from field names. An output's existence is not success.
 
 <a id="verification"></a>
+### Shared archive library in 1.2.7.0
+
+The standalone wizard and CLI continue to use whole-mailbox conversion. Applications
+linking `OST2PST::Converter` can use the additional [archive API](include/ost2pst/archive.h).
+The caller owns the source catalog, selection policy, user authorization and destination
+confirmation. It lends one stable reader at a time through a synchronous visitor.
+The engine inspects ordered snapshots, records source-local identities, maps selected
+items into volumes and verifies each output. Metadata lists can share one spillable
+workspace. Selection sets and process memory must be measured separately.
+
+Resume requires the ordered input identities and matching plan, volume, destination,
+options and converter identity. Do not reuse a journal after changing the plan.
+The `archive_interrupt` regression exercises interruption and recovery with disk-backed
+metadata. The library adds no archive switches to the standalone executable.
+
 ## 8. Verification
 
 ### Public regressions
