@@ -56,6 +56,13 @@ struct Digest {
                 number(p.numeric_name);
             }
             number(p.byte_count());
+            // [MS-PST] 2.4.3.2: the object's 24-byte EntryID is assigned
+            // by its store and changes when the message is renumbered.
+            // Recipient-table EntryIDs are address-book data, never writer_assigned.
+            // Row ID/version in [MS-PST] 2.3.4.3 are also local to the table.
+            if (p.writer_assigned && ((p.tag == 0x0fff0102 && p.byte_count() == 24) ||
+                                      p.tag == 0x67f20003 || p.tag == 0x67f30003))
+                continue;
             if (!p.source) {
                 feed(p.bytes.data(), p.bytes.size());
                 continue;
@@ -92,7 +99,6 @@ Result<std::string> fingerprint(const msg::SubsetReport& r) {
     d.values(m.recipient_columns);
     d.number(m.recipients.size());
     for (auto& row : m.recipients) {
-        d.number(row.row_id);
         d.values(row.values);
     }
     d.number(m.attachment_table);

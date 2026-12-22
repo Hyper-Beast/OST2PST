@@ -30,12 +30,13 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     const bool corrupt = argc == 4 && std::wstring(argv[2]) == L"--incomplete";
     const bool varied = argc == 4 && std::wstring(argv[2]) == L"--varied";
+    const bool duplicate = argc == 4 && std::wstring(argv[2]) == L"--archive-duplicate";
     const bool long_folder = argc == 4 && std::wstring(argv[2]) == L"--long-folder";
     const bool metadata = long_folder || (argc == 4 && std::wstring(argv[2]) == L"--metadata");
     const bool conversation = argc == 4 && std::wstring(argv[2]) == L"--conversation";
     const bool attachment_metadata = argc == 4 && std::wstring(argv[2]) == L"--attachment-metadata";
     const bool complete = argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt ||
-                                        varied || metadata || conversation || attachment_metadata);
+                                        varied || duplicate || metadata || conversation || attachment_metadata);
     if (argc == 4 && !complete)
         return 1;
     const int count = complete ? _wtoi(argv[3]) : 1;
@@ -100,6 +101,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (int i = 0; i < count; ++i) {
         folder.messages.push_back(message);
+        if (duplicate) {
+            auto& recipients = folder.messages.back().recipients;
+            recipients.columns = {{0x3001001f}, {0x0fff0102}, {0x0c150003}};
+            recipients.rows = {{1, {{0x3001001f, text(u"Example")},
+                                    {0x0fff0102, std::vector<uint8_t>(24, i == 2 ? 2 : 1)},
+                                    {0x0c150003, {1, 0, 0, 0}}}}};
+        }
         if (attachment_metadata) {
             auto& item = folder.messages.back();
             auto& part = item.attachment_objects.front();

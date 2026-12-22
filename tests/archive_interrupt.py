@@ -43,3 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dst.write_bytes(b'other file')
     run(dst,'resume',1)
     assert dst.read_bytes()==b'other file'
+    # Different message NIDs are normal. Different recipient EntryIDs are content.
+    src = root / 'duplicate.pst'
+    subprocess.run([builder,src,'--archive-duplicate','3'],check=True)
+    run(root/'unused.pst','duplicate')

@@ -29,7 +29,7 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::path(argv[2]).parent_path().wstring(), 0);
     auto st = open(0, [&](auto& file) -> util::Status {
         auto source = archive::inspect(file, std::filesystem::path(argv[2]).parent_path().wstring(),
-                                       false, check, 0, workspace);
+                                       step == L"duplicate", check, 0, workspace);
         if (!source.ok())
             return source.error();
         plan.sources.push_back(source.take());
@@ -45,13 +45,25 @@ int wmain(int argc, wchar_t** argv) {
     if (!workspace->spilled_bytes || workspace->memory->used())
         return 2;
     uint64_t cursor = 0;
+    std::vector<std::string> keys;
     for (size_t i = 0; i < list.size(); ++i) {
         auto item = list.next(cursor);
         if (!item.ok() || !pick.items.insert(item.value().nid).second)
             return 2;
+        if (step == L"duplicate")
+            keys.push_back(item.value().fingerprint);
     }
     if (list.next(cursor).ok())
         return 2;
+    if (step == L"duplicate") {
+        if (keys.size() != 3 || keys[0].empty() || keys[2].empty())
+            return 3;
+        if (keys[0] != keys[1])
+            return 4;
+        if (keys[0] == keys[2])
+            return 5;
+        return 0;
+    }
     auto result =
         archive::write(plan, 0, argv[2], step == L"resume" || step == L"changed", open, check);
     if (!result.ok()) {
