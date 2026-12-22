@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <unordered_set>
 
 #include "internal/take.h"
 
@@ -86,10 +87,18 @@ Status walk_bth(const BthHeader &header, ndb::FileProfile profile, HeapSource &s
     }
 
     std::vector<Frame> stack;
+    std::unordered_set<uint32_t> visited;
     stack.push_back(Frame{header.hid_root, header.b_idx_levels});
     while (!stack.empty()) {
         const Frame frame = stack.back();
         stack.pop_back();
+        if (header.b_idx_levels && !visited.insert(frame.hid).second) {
+            stats.stopped_early = true;
+            auto error = make_error(ErrorKind::kBadField, "BTHENTRY.hidNextLevel", 0, frame.hid,
+                                    "repeated heap item in a BTH");
+            failures.add(error);
+            return error;
+        }
         if (stats.heap_items_read >= kMaxHeapItems) {
             stats.stopped_early = true;
             failures.add(0, "BTHHEADER.hidRoot", frame.hid,

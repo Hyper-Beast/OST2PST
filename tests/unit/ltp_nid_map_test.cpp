@@ -375,12 +375,12 @@ void check_subnode_chain() {
     // Deeper than any real node's chain: the walk stops instead of following forever.
     FakeBlocks deep;
     for (uint64_t bid = 1; bid <= kMaxSubnodeDepth + 1; ++bid) {
-        deep.add(bid, si_block({{0x100, bid + 1}}));
+        deep.add(4 * bid, si_block({{0x100, 4 * (bid + 1)}}));
     }
-    deep.add(kMaxSubnodeDepth + 2, sl_block({{0x100, 0x9000, 0}}));
+    deep.add(4 * (kMaxSubnodeDepth + 2), sl_block({{0x100, 0x9000, 0}}));
     SubnodeStats dstats;
     FailureLog dfailures(3);
-    Result<SubnodeRef> capped = find_subnode(1, 0x100, deep, dstats, dfailures);
+    Result<SubnodeRef> capped = find_subnode(4, 0x100, deep, dstats, dfailures);
     TEST_ERROR(capped, ErrorKind::kBadField, "SUBNODE.depth", "a chain deeper than the cap");
     TEST_CHECK(dstats.stopped_early);
 
@@ -445,7 +445,8 @@ void check_subnode_errors() {
     TEST_EQ(sstats.entries_scanned, 2, "the two entries that fit were scanned");
     TEST_EQ(sstats.entries_skipped, 2, "the two that did not fit were skipped");
     TEST_EQ(sstats.not_found, 1, "and the search still reported the answer");
-    TEST_EQ(sfailures.total(), 2, "each skipped entry logged");
+    TEST_EQ(sfailures.total(), 1, "truncated tail reported once");
+    TEST_CHECK(sstats.stopped_early);
 }
 
 void check_walk_subnode_entries() {
@@ -474,9 +475,9 @@ void check_walk_subnode_entries() {
 
     // Unlike the targeted descent, an enumeration follows EVERY SIBLOCK child.
     FakeBlocks chain;
-    chain.add(1, si_block({{0x100, 2}, {0x200, 3}}), true);
+    chain.add(1, si_block({{0x100, 2}, {0x200, 6}}), true);
     chain.add(2, sl_block({{0x150, 0x2000, 0}}), true);
-    chain.add(3, sl_block({{0x250, 0x3000, 0x3100}}), true);
+    chain.add(6, sl_block({{0x250, 0x3000, 0x3100}}), true);
     SubnodeStats cstats;
     FailureLog cfailures(5);
     Result<std::vector<SubnodeRef>> chained = walk_subnode_entries(1, chain, cstats, cfailures);
@@ -494,10 +495,10 @@ void check_walk_subnode_entries() {
 
     // A block reached twice is a cycle: it stops that branch instead of spinning.
     FakeBlocks loop;
-    loop.add(1, si_block({{0x100, 1}}), true);
+    loop.add(6, si_block({{0x100, 7}}), true); // Same BID with bit zero changed.
     SubnodeStats lstats;
     FailureLog lfailures(5);
-    Result<std::vector<SubnodeRef>> cyclic = walk_subnode_entries(1, loop, lstats, lfailures);
+    Result<std::vector<SubnodeRef>> cyclic = walk_subnode_entries(6, loop, lstats, lfailures);
     TEST_OK(cyclic, "a cycle still answers with what it read");
     TEST_EQ(cyclic.value().size(), 0, "no entries behind the cycle");
     TEST_EQ(lstats.blocks_read, 1, "the block read once");
@@ -507,12 +508,12 @@ void check_walk_subnode_entries() {
     // The depth cap drops the branch past it and says the list is short.
     FakeBlocks deep_chain;
     for (uint64_t bid = 1; bid <= kMaxSubnodeDepth + 1; ++bid) {
-        deep_chain.add(bid, si_block({{0x100, bid + 1}}), true);
+        deep_chain.add(4 * bid, si_block({{0x100, 4 * (bid + 1)}}), true);
     }
-    deep_chain.add(kMaxSubnodeDepth + 2, sl_block({{0x8F5F, 0x9000, 0}}), true);
+    deep_chain.add(4 * (kMaxSubnodeDepth + 2), sl_block({{0x8F5F, 0x9000, 0}}), true);
     SubnodeStats dstats;
     FailureLog dfailures(5);
-    Result<std::vector<SubnodeRef>> capped = walk_subnode_entries(1, deep_chain, dstats, dfailures);
+    Result<std::vector<SubnodeRef>> capped = walk_subnode_entries(4, deep_chain, dstats, dfailures);
     TEST_OK(capped, "a capped walk still answers");
     TEST_EQ(capped.value().size(), 0, "the entry sits past the depth cap");
     TEST_EQ(dstats.blocks_read, kMaxSubnodeDepth + 1, "the blocks within the cap read");
@@ -573,7 +574,8 @@ void check_walk_subnode_entries() {
     TEST_OK(kept, "a truncated block still yields what fits");
     TEST_EQ(kept.value().size(), 2, "the two entries that fit");
     TEST_EQ(tstats.entries_skipped, 2, "the two that did not");
-    TEST_EQ(tfailures.total(), 2, "each skipped entry logged");
+    TEST_EQ(tfailures.total(), 1, "truncated tail reported once");
+    TEST_CHECK(tstats.stopped_early);
 }
 
 void check_nid_map() {

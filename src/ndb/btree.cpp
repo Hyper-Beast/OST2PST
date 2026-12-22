@@ -207,6 +207,10 @@ Status BTreeWalker::visit(const util::FileReader& file, uint64_t ib, int64_t exp
         failures_->add(ib, "BTPAGE.ib", ib, "page runs past the end of the file");
         return Status();
     }
+    if (ib % page_size(profile_) != 0) {
+        failures_->add(ib, "BTPAGE.ib", ib, "page offset is not aligned");
+        return Status();
+    }
     if (visited_.contains(ib)) {
         ++stats_.pages_revisited;
         failures_->add(ib, "BTPAGE.ib", ib, "page reached twice (cycle in the BTree)");
@@ -277,6 +281,7 @@ Status BTreeWalker::visit(const util::FileReader& file, uint64_t ib, int64_t exp
         failures_->add(ib + bt_cb_ent_offset(profile_), "BTPAGE.cbEnt", info.cb_ent,
                        "expected " + std::to_string(expected_stride) +
                            " for this page type and level");
+        return Status();
     }
 
     if (!leaf) {

@@ -185,7 +185,7 @@ bool walk_subnodes(ltp::BlockSource &blocks, uint64_t bid, uint64_t depth,
     ++counters.blocks_read;
     std::vector<uint8_t> bytes(raw.value().view.data(), raw.value().view.data() + raw.value().view.size());
     const util::ByteView view(bytes.data(), bytes.size(), raw.value().view.base());
-    util::Result<ltp::HnBlock> payload = ltp::read_hn_block(view, raw.value().compressed);
+    util::Result<ltp::HnBlock> payload = ltp::read_hn_block(view, raw.value());
     if (!payload.ok()) {
         note_failure(counters, bid, "block form: " + util::format_error(payload.error()));
         return false;

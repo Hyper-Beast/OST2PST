@@ -34,18 +34,26 @@ NodeValueSource::NodeValueSource(HeapSource& heap, uint64_t bid_sub, ndb::FilePr
       subnode_stats_(subnode_stats), data_trees_(data_trees), failures_(failures) {}
 
 Result<ByteView> NodeValueSource::value(uint32_t hnid) {
+    return value(hnid, UINT64_MAX);
+}
+
+Result<ByteView> NodeValueSource::value(uint32_t hnid, uint64_t max_bytes) {
     // [MS-PST] 2.3.3.2: hidType NID_TYPE_HID is a heap item, any other hidType is a subnode NID.
     if (hid_type(hnid) == kHidTypeHid) {
         Result<ByteView> item = heap_.heap(hnid);
         if (!item.ok()) {
             return item.error();
         }
+        if (item.value().size() > max_bytes)
+            return make_error(ErrorKind::kUnsupported, "value.limit", item.value().base(), hnid);
         ++heap_hits;
         return item.value();
     }
 
     held_.clear();
     auto obtained = stream(hnid, [&](ByteView part) -> util::Status {
+        if (part.size() > max_bytes - held_.size())
+            return make_error(ErrorKind::kUnsupported, "value.limit", part.base(), hnid);
         held_.insert(held_.end(), part.data(), part.data() + part.size());
         return {};
     });

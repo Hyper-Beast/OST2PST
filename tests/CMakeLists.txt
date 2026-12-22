@@ -100,6 +100,11 @@ add_dependencies(cli_inventory_test ostinfo)
 
 add_executable(cli_fixture_builder cli_fixture_builder.cpp)
 target_link_libraries(cli_fixture_builder PRIVATE ost2pst_writer ost2pst_msg)
+if(WIN32)
+  add_executable(archive_interrupt archive_interrupt.cpp)
+  target_link_libraries(archive_interrupt PRIVATE OST2PST::Converter)
+  add_test(NAME archive_interrupt COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/archive_interrupt.py" "$<TARGET_FILE:archive_interrupt>" "$<TARGET_FILE:cli_fixture_builder>")
+endif()
 
 # W4: the gate script's own failure semantics. Each case injects one fault into a real scripts/verify.sh
 # run and checks the label and the exit code, so "ran and failed" cannot collapse back into NOT VERIFIED.

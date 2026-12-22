@@ -71,6 +71,7 @@ struct BlockBytes {
     // data length (ndb::BlockData::compressed) -- not what the bytes look like. A raw block whose first
     // two bytes happen to form a CMF/FLG pair is still raw.
     bool compressed = false;
+    uint16_t uncompressed_cb = 0; // Zero for sources without an OST trailer.
 };
 
 // A subnode block is reached through a BID, and in an OST it is compressed exactly like a data block, so

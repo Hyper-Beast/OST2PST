@@ -5,6 +5,7 @@
 
 #include "internal/take.h"
 #include "ost2pst/ltp/layout.h"
+#include "ost2pst/ltp/nid_map.h"
 #include "ost2pst/util/inflate.h"
 
 namespace ost2pst::ltp {
@@ -51,6 +52,16 @@ Result<HnBlock> read_hn_block(ByteView block, bool compressed, size_t max_output
     out.leftover = inflated.consumed <= block.size() ? block.size() - inflated.consumed : 0;
     out.inflated = std::move(inflated.data);
     return out;
+}
+
+Result<HnBlock> read_hn_block(ByteView block, const BlockBytes& source) {
+    const auto cb = source.uncompressed_cb;
+    if (cb > ndb::kOstBlockMaxCb)
+        return make_error(ErrorKind::kBadField, "BLOCKTRAILER.ostUncompressedCb", block.base(), cb);
+    auto result = read_hn_block(block, source.compressed, cb ? cb : ndb::kOstBlockMaxCb);
+    if (result.ok() && cb && result.value().bytes().size() != cb)
+        return make_error(ErrorKind::kBadField, "BLOCKTRAILER.ostUncompressedCb", block.base(), cb);
+    return result;
 }
 
 bool hn_block_carries_fill_level(uint64_t block_index) {

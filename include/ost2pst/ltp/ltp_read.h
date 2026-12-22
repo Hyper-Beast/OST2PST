@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -68,6 +69,8 @@ struct FolderWalkStats {
 struct FolderWalkOptions {
     uint64_t max_folders = 100000;
     uint64_t max_depth = 64;
+    std::function<bool()> cancel;
+    util::ByteBudget* workspace = nullptr;
 };
 
 // Walks the hierarchy from root_nid over the seams, so it is testable without a file: the NID map

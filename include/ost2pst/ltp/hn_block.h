@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ost2pst/util/byte_view.h"
+#include "ost2pst/ndb/layout.h"
 #include "ost2pst/util/status.h"
 
 namespace ost2pst::ltp {
@@ -55,7 +56,11 @@ struct HnBlock {
 // sample 64 raw blocks start with a pair that passes the sniff and not one of them inflates, so guessing
 // from the bytes loses 64 blocks the index describes correctly. max_output bounds how much a corrupt cb
 // is allowed to ask for.
-util::Result<HnBlock> read_hn_block(util::ByteView block, bool compressed, size_t max_output = 1u << 20);
+util::Result<HnBlock> read_hn_block(util::ByteView block, bool compressed,
+                                    size_t max_output = ndb::kOstBlockMaxCb);
+struct BlockBytes;
+// The byte view may point into the node's private copy instead of the source's scratch buffer.
+util::Result<HnBlock> read_hn_block(util::ByteView block, const BlockBytes& source);
 
 // [MS-PST] 2.2.2.8.3.2.1 / 2.2.2.8.3.2.2: the jump table a node's data block carries when the node's
 // data does not fit in one data block. cLevel says which kind: an XBLOCK names data blocks, an XXBLOCK

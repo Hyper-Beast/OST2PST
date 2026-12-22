@@ -355,11 +355,23 @@ void check_unanswerable_heap_id_and_cap() {
         }
     }
     {
-        // A corrupt BTH must not spin: the walk stops at its heap-item cap and says so.
+        FakeHeap heap;
+        heap.add(0x20, index_array({{1, 0x40}, {2, 0x40}}));
+        heap.add(0x40, leaf_array({7}));
+        BthStats stats;
+        FailureLog failures;
+        auto status = walk_bth(header(1, 0x20), kProfile, heap,
+                               [](const BthLeafRecord &) { return true; }, stats, failures);
+        TEST_CHECK(!status.ok() && stats.stopped_early && stats.leaf_records == 1);
+    }
+    {
+        // Distinct heap items still exercise the independent traversal cap.
         FakeHeap heap;
         std::vector<std::pair<uint32_t, uint32_t>> entries;
         for (uint32_t index = 0; index < 100000; ++index) {
-            entries.push_back({index, 0x40});
+            const auto hid = ((index / 1024 + 1) << 16) | ((index % 1024 + 1) << 5);
+            entries.push_back({index, hid});
+            heap.add(hid, leaf_array({7}));
         }
         heap.add(0x20, index_array(entries));
         heap.add(0x40, leaf_array({7}));

@@ -51,7 +51,7 @@ struct TreeWalk {
     // `named_by_table` says the BID came out of a jump table rather than being the tree's root, so
     // `table_says_internal` is what that table's rgid entry claimed about it.
     bool descend(uint64_t bid, uint32_t table_depth, uint64_t& data_bytes, bool named_by_table,
-                 bool table_says_internal) {
+                 bool table_says_internal, uint64_t remaining = UINT32_MAX) {
         if (table_depth > kDataTreeMaxTableLevels) {
             return fail(make_error(ErrorKind::kBadField, "XBLOCK.cLevel", 0, bid,
                                    "a data tree reaches its data blocks in two table levels"));
@@ -78,7 +78,7 @@ struct TreeWalk {
                                        ", but the BBTENTRY for it says the opposite"));
         }
 
-        Result<HnBlock> payload = read_hn_block(view, raw.value().compressed);
+        Result<HnBlock> payload = read_hn_block(view, raw.value());
         if (!payload.ok()) {
             ++counters.blocks_failed;
             return fail(payload.error());
@@ -104,6 +104,12 @@ struct TreeWalk {
                                        "the tree exceeds the node's hidBlockIndex range"));
             }
             data_bytes = block.bytes().size();
+            // Reject an overrun before handing bytes to a stream or retaining a fragment.
+            if (data_bytes > remaining) {
+                ++counters.lcb_total_mismatches;
+                return fail(make_error(ErrorKind::kBadField, "XBLOCK.lcbTotal", view.base(),
+                                       data_bytes, "data exceeds the enclosing table length"));
+            }
             if (visitor) {
                 auto accepted = (*visitor)(bid, block.bytes());
                 if (!accepted.ok())
@@ -148,6 +154,11 @@ struct TreeWalk {
             return fail(jump.error());
         }
         const BlockJumpTable table = jump.value();
+        if (table.lcb_total > remaining) {
+            ++counters.lcb_total_mismatches;
+            return fail(make_error(ErrorKind::kBadField, "XBLOCK.lcbTotal", block.block_base,
+                                   table.lcb_total, "child table exceeds its parent's length"));
+        }
         ++counters.tables;
         if (table.c_level == kJumpTableLevelXxblock) {
             ++counters.xxblock_tables;
@@ -186,7 +197,8 @@ struct TreeWalk {
                                        "the data tree references an active ancestor"));
             }
             uint64_t child_bytes = 0;
-            if (!descend(child, table_depth + 1, child_bytes, true, child_internal)) {
+            if (!descend(child, table_depth + 1, child_bytes, true, child_internal,
+                         table.lcb_total - sum)) {
                 return false;
             }
             active_bids.erase(ndb::bid_lookup_key(child));

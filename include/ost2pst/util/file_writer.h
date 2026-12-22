@@ -43,6 +43,8 @@ class FileWriter final : public RandomAccessFile {
     static Result<FileWriter> open_existing(const std::wstring& path);
     // Run-owned files must have one link and may not be reparse points or directories.
     static Result<FileWriter> open_private_existing(const std::wstring& path);
+    // Flush before borrowing. Do not use the writer until this reader is destroyed.
+    Result<FileReader> read_back() const { return FileReader::duplicate_output(handle_); }
     Result<FileIdentity> identity() const;
     // A persistent lock file: opening does not change its contents; closing releases ownership.
     // Callers keep the handle for the entire run, including validation and publication.
