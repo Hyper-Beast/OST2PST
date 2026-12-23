@@ -9,7 +9,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"en", {
         L"Another app by the same developer",
         L"View in Microsoft Store",
-        L"Open OST, PST, EML and MSG files to search and export mail offline.",
+        L"Read OST and PST for free. Ask AI to find mail and attachments via MCP.",
         L"Outlook compatibility mode (experimental)",
         L"Leave off unless Outlook has trouble opening the generated PST or SCANPST reports structural errors.",
         L"Enable experimental compatibility mode?",
@@ -87,7 +87,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"zh-Hans", {
         L"\u540c\u4e00\u5f00\u53d1\u8005\u7684\u53e6\u4e00\u6b3e\u5e94\u7528",
         L"\u5728 Microsoft Store \u67e5\u770b",
-        L"\u6253\u5f00 OST\u3001PST\u3001EML \u548c MSG \u6587\u4ef6\uff0c\u79bb\u7ebf\u641c\u7d22\u548c\u5bfc\u51fa\u90ae\u4ef6\u3002",
+        L"\u514d\u8d39\u67e5\u9605 OST \u548c PST\u3002\u901a\u8fc7 MCP \u8ba9 AI \u5e2e\u4f60\u627e\u90ae\u4ef6\u548c\u9644\u4ef6\u3002",
         L"Outlook \u517c\u5bb9\u6a21\u5f0f\uff08\u5b9e\u9a8c\u6027\uff09",
         L"\u6b63\u5e38\u60c5\u51b5\u4e0b\u8bf7\u4fdd\u6301\u5173\u95ed\u3002\u4ec5\u5f53 Outlook \u6253\u5f00\u751f\u6210\u7684 PST \u51fa\u9519\u6216 SCANPST \u62a5\u544a\u7ed3\u6784\u5f02\u5e38\u65f6\u4f7f\u7528\u3002",
         L"\u786e\u5b9a\u542f\u7528\u5b9e\u9a8c\u6027\u517c\u5bb9\u6a21\u5f0f\uff1f",
@@ -165,7 +165,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"zh-Hant", {
         L"\u540c\u4e00\u958b\u767c\u8005\u7684\u53e6\u4e00\u6b3e\u61c9\u7528\u7a0b\u5f0f",
         L"\u5728 Microsoft Store \u67e5\u770b",
-        L"\u958b\u555f OST\u3001PST\u3001EML \u548c MSG \u6a94\u6848\uff0c\u96e2\u7dda\u641c\u5c0b\u548c\u532f\u51fa\u90f5\u4ef6\u3002",
+        L"\u514d\u8cbb\u67e5\u95b1 OST \u548c PST\u3002\u900f\u904e MCP \u8b93 AI \u5e6b\u4f60\u627e\u90f5\u4ef6\u548c\u9644\u4ef6\u3002",
         L"Outlook \u76f8\u5bb9\u6a21\u5f0f\uff08\u5be6\u9a57\u6027\uff09",
         L"\u4e00\u822c\u60c5\u6cc1\u4e0b\u8acb\u4fdd\u6301\u95dc\u9589\u3002\u50c5\u5728 Outlook \u958b\u555f\u7522\u751f\u7684 PST \u6642\u51fa\u932f\u6216 SCANPST \u56de\u5831\u7d50\u69cb\u7570\u5e38\u6642\u4f7f\u7528\u3002",
         L"\u78ba\u5b9a\u8981\u555f\u7528\u5be6\u9a57\u6027\u76f8\u5bb9\u6a21\u5f0f\u55ce\uff1f",
@@ -243,7 +243,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"ja", {
         L"\u540c\u3058\u958b\u767a\u8005\u306e\u5225\u306e\u30a2\u30d7\u30ea",
         L"Microsoft Store \u3067\u898b\u308b",
-        L"OST\u3001PST\u3001EML\u3001MSG \u30d5\u30a1\u30a4\u30eb\u3092\u958b\u3044\u3066\u3001\u30aa\u30d5\u30e9\u30a4\u30f3\u3067\u30e1\u30fc\u30eb\u3092\u691c\u7d22\u30fb\u30a8\u30af\u30b9\u30dd\u30fc\u30c8\u3002",
+        L"OST\u30fbPST \u3092\u7121\u6599\u3067\u95b2\u89a7\u3002MCP \u7d4c\u7531\u3067 AI \u306b\u30e1\u30fc\u30eb\u3084\u6dfb\u4ed8\u30d5\u30a1\u30a4\u30eb\u306e\u691c\u7d22\u3092\u4f9d\u983c\u3002",
         L"Outlook \u4e92\u63db\u30e2\u30fc\u30c9\uff08\u8a66\u9a13\u7684\uff09",
         L"\u901a\u5e38\u306f\u30aa\u30d5\u306e\u307e\u307e\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u51fa\u529b\u3057\u305f PST \u3092 Outlook \u3067\u958b\u3051\u306a\u3044\u5834\u5408\u3084 SCANPST \u304c\u69cb\u9020\u30a8\u30e9\u30fc\u3092\u5831\u544a\u3057\u305f\u5834\u5408\u306b\u306e\u307f\u4f7f\u7528\u3057\u307e\u3059\u3002",
         L"\u8a66\u9a13\u7684\u306a\u4e92\u63db\u30e2\u30fc\u30c9\u3092\u6709\u52b9\u306b\u3057\u307e\u3059\u304b\uff1f",
@@ -321,7 +321,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"fr", {
         L"Du m\u00eame d\u00e9veloppeur",
         L"Voir dans le Microsoft Store",
-        L"Ouvrez vos fichiers OST, PST, EML et MSG pour rechercher et exporter vos e-mails hors ligne.",
+        L"Lisez vos OST et PST gratuitement. L\u2019IA retrouve vos e-mails et pi\u00e8ces jointes via MCP.",
         L"Mode de compatibilit\u00e9 Outlook (exp\u00e9rimental)",
         L"Laissez ce mode d\u00e9sactiv\u00e9 sauf si Outlook ne peut pas ouvrir le PST cr\u00e9\u00e9 ou si SCANPST signale des erreurs de structure.",
         L"Activer le mode de compatibilit\u00e9 exp\u00e9rimental ?",
@@ -399,7 +399,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"it", {
         L"Dello stesso sviluppatore",
         L"Visualizza in Microsoft Store",
-        L"Apri file OST, PST, EML e MSG per cercare ed esportare le e-mail offline.",
+        L"Leggi OST e PST gratis. Con MCP puoi chiedere all\u2019IA di trovare email e allegati.",
         L"Modalit\u00e0 compatibilit\u00e0 Outlook (sperimentale)",
         L"Lascia disattivata questa opzione, salvo errori di apertura del PST creato in Outlook o errori strutturali segnalati da SCANPST.",
         L"Attivare la modalit\u00e0 di compatibilit\u00e0 sperimentale?",
@@ -477,7 +477,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"es", {
         L"Del mismo desarrollador",
         L"Ver en Microsoft Store",
-        L"Abre archivos OST, PST, EML y MSG para buscar y exportar correo sin conexi\u00f3n.",
+        L"Lee OST y PST gratis. Pide a la IA que busque correos y adjuntos con MCP.",
         L"Modo de compatibilidad con Outlook (experimental)",
         L"D\u00e9jalo desactivado salvo si Outlook no puede abrir el PST generado o si SCANPST detecta errores de estructura.",
         L"\u00bfActivar el modo de compatibilidad experimental?",
@@ -555,7 +555,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"de", {
         L"Vom selben Entwickler",
         L"Im Microsoft Store ansehen",
-        L"OST-, PST-, EML- und MSG-Dateien \u00f6ffnen und E-Mails offline durchsuchen und exportieren.",
+        L"OST und PST gratis lesen. Mit KI \u00fcber MCP E-Mails und Anh\u00e4nge finden.",
         L"Outlook-Kompatibilit\u00e4tsmodus (experimentell)",
         L"Nur aktivieren, wenn Outlook die erstellte PST nicht \u00f6ffnen kann oder SCANPST Strukturfehler meldet.",
         L"Experimentellen Kompatibilit\u00e4tsmodus aktivieren?",
@@ -633,7 +633,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"ko", {
         L"\uac19\uc740 \uac1c\ubc1c\uc790\uc758 \ub2e4\ub978 \uc571",
         L"Microsoft Store\uc5d0\uc11c \ubcf4\uae30",
-        L"OST, PST, EML, MSG \ud30c\uc77c\uc744 \uc5f4\uc5b4 \uc624\ud504\ub77c\uc778\uc5d0\uc11c \uba54\uc77c\uc744 \uac80\uc0c9\ud558\uace0 \ub0b4\ubcf4\ub0b4\uc138\uc694.",
+        L"OST\uc640 PST\ub97c \ubb34\ub8cc\ub85c \uc77d\uace0 MCP\ub85c AI\uc5d0\uac8c \uba54\uc77c\uacfc \ucca8\ubd80 \ud30c\uc77c \uac80\uc0c9\uc744 \uc694\uccad\ud558\uc138\uc694.",
         L"Outlook \ud638\ud658 \ubaa8\ub4dc(\uc2e4\ud5d8\uc801)",
         L"\uae30\ubcf8\uc801\uc73c\ub85c \uaebc \ub450\uc138\uc694. \uc0dd\uc131\ud55c PST\ub97c Outlook\uc5d0\uc11c \uc5f4 \ub54c \uc624\ub958\uac00 \ubc1c\uc0dd\ud558\uac70\ub098 SCANPST\uc5d0\uc11c \uad6c\uc870 \uc624\ub958\ub97c \ubcf4\uace0\ud55c \uacbd\uc6b0\uc5d0\ub9cc \uc0ac\uc6a9\ud558\uc138\uc694.",
         L"\uc2e4\ud5d8\uc801 \ud638\ud658 \ubaa8\ub4dc\ub97c \ucf1c\uc2dc\uaca0\uc2b5\ub2c8\uae4c?",
@@ -711,7 +711,7 @@ inline constexpr Catalog kCatalogs[] = {
     {"pt-BR", {
         L"Do mesmo desenvolvedor",
         L"Ver na Microsoft Store",
-        L"Abra arquivos OST, PST, EML e MSG para pesquisar e exportar e-mails offline.",
+        L"Leia OST e PST gr\u00e1tis. Pe\u00e7a \u00e0 IA para buscar e-mails e anexos via MCP.",
         L"Modo de compatibilidade com o Outlook (experimental)",
         L"Mantenha desativado, a menos que o Outlook tenha problemas ao abrir o PST gerado ou o SCANPST indique erros de estrutura.",
         L"Ativar o modo de compatibilidade experimental?",

@@ -30,14 +30,21 @@ if the [file format is supported](#features-and-scope). Only locally cached mail
 
 ![OST2PST in English: select or drop an OST file to start the conversion wizard](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/ost2pst-home-en.png)
 
-## Preview and search mail with MailArchive Pro
+## Find mail and attachments with AI in MailArchive Pro 2.0
 
 [MailArchive Pro](https://mailarchivepro.kirin.work/) is a separate Windows app from the same developer.
-Use it to browse OST and PST folders, search messages and inspect attachments offline.
-It can also open individual MSG and EML files, export messages to MSG, EML or PDF,
-convert OST to PST and repair PST files.
+Open the original OST or the PST you just created. Read and search all available mail for free,
+view MSG and EML files, or check, repair, split and merge PSTs without Outlook.
 
-[Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
+In version 2.0, connect **Codex, Claude Desktop or DeepSeek Harness** to 19 local MCP tools.
+Try asking “Find PDF invoices in these two mailboxes. List the date, sender and filename.
+Check for duplicates before I decide what to save.”
+
+The free edition searches two mailboxes together and includes 50 metered MCP operations,
+20 message exports and 20 attachment opens or saves. The existing lifetime unlock removes
+these limits. AI clients may send results to their model provider. OST2PST itself stays offline.
+
+[Try the AI examples](https://mailarchivepro.kirin.work/ai-mcp/) · [Compare editions](https://mailarchivepro.kirin.work/pricing/) · [Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 ![MailArchive Pro in English: email preview with formatted text, an inline image, a table and an attachment](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/mailarchive-pro-preview-en.png)
 
@@ -439,6 +446,8 @@ OST2PST 是一款适用于 Windows 的免费开源 OST 转 PST 工具。转换�
 
 [官网下载](https://ost2pst.kirin.work/zh-cn/) · [转换教程](https://ost2pst.kirin.work/zh-cn/how-to-convert/) · [没有 Outlook 或原账号怎么办？](https://ost2pst.kirin.work/zh-cn/without-outlook/)
 
+用 [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/zh-cn/ai-mcp/) 免费查阅 OST 和 PST 中的全部邮件。连接 Codex 或 Claude Desktop 后，可以让 AI 通过 MCP 找出两个邮箱中的 PDF 发票，列出重复附件再决定保存哪些。
+
 <a name="zh-tw"></a>
 
 ### 繁體中文 · 如何免費將 OST 轉成 PST
@@ -450,6 +459,8 @@ OST2PST 是適用於 Windows 的免費開放原始碼工具。無須安裝 Outlo
 請先關閉 Outlook，將 OST 副本拖曳到精靈中，為新的 PST 指定檔名。完成後，請查看報告，確認是否有略過或轉換失敗的項目。
 
 [官網下載](https://ost2pst.kirin.work/zh-tw/) · [轉換教學](https://ost2pst.kirin.work/zh-tw/how-to-convert/) · [未安裝 Outlook 時如何轉換？](https://ost2pst.kirin.work/zh-tw/without-outlook/)
+
+用 [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/zh-tw/ai-mcp/) 免費查閱 OST 和 PST 中的所有郵件。連接 Codex 或 Claude Desktop 後，可請 AI 透過 MCP 找出兩個信箱中的 PDF 發票，先列出重複附件再決定要儲存哪些。
 
 <a name="ja-jp"></a>
 
@@ -463,6 +474,8 @@ Outlook を起動している場合は終了します。OST のコピーをウ�
 
 [ダウンロード](https://ost2pst.kirin.work/ja-jp/) · [変換手順](https://ost2pst.kirin.work/ja-jp/how-to-convert/) · [Outlook がない場合](https://ost2pst.kirin.work/ja-jp/without-outlook/)
 
+[MailArchive Pro 2.0](https://mailarchivepro.kirin.work/ja-jp/ai-mcp/) なら OST と PST のメールをすべて無料で閲覧できます。Codex や Claude Desktop を MCP で接続すると、2 つのメールボックスから請求書の PDF を探し、保存前に重複を確認できます。
+
 <a name="ko-kr"></a>
 
 ### 한국어 · Outlook 없이 OST 파일을 PST로 무료 변환하는 방법
@@ -474,6 +487,8 @@ OST2PST는 Windows용 무료 오픈 소스 OST 변환기입니다. 메일 계정
 Outlook이 실행 중이면 종료하세요. OST 파일의 복사본을 변환 마법사로 끌어다 놓고 새 PST 파일 이름을 지정하세요. 변환 후 보고서에서 건너뛴 항목이나 변환에 실패한 항목을 확인하세요.
 
 [다운로드](https://ost2pst.kirin.work/ko-kr/) · [변환 방법](https://ost2pst.kirin.work/ko-kr/how-to-convert/) · [Outlook 없이 변환하기](https://ost2pst.kirin.work/ko-kr/without-outlook/)
+
+[MailArchive Pro 2.0](https://mailarchivepro.kirin.work/ko-kr/ai-mcp/)에서 OST와 PST의 모든 메일을 무료로 읽고 검색하세요. Codex나 Claude Desktop을 MCP로 연결하면 두 사서함에서 PDF 청구서를 찾고 저장하기 전에 중복 파일을 확인할 수 있습니다.
 
 <a name="de-de"></a>
 
@@ -487,6 +502,8 @@ Schließen Sie Outlook, falls es läuft. Ziehen Sie eine Kopie der OST-Datei in 
 
 [Download](https://ost2pst.kirin.work/de-de/) · [Schritt-für-Schritt-Anleitung](https://ost2pst.kirin.work/de-de/how-to-convert/) · [Konvertieren ohne Outlook](https://ost2pst.kirin.work/de-de/without-outlook/)
 
+Mit [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/de-de/ai-mcp/) lesen und durchsuchen Sie alle OST- und PST-Mails kostenlos. Verbinden Sie Codex oder Claude Desktop per MCP, um PDF-Rechnungen in zwei Postfächern zu finden und vor dem Speichern auf Duplikate zu prüfen.
+
 <a name="es-es"></a>
 
 ### Español · Cómo convertir OST a PST gratis y sin Outlook
@@ -498,6 +515,8 @@ Aunque ya no tengas acceso a la cuenta original, puedes exportar los correos y a
 Cierra Outlook si está abierto. Arrastra una copia del OST al asistente y elige un nombre nuevo para el PST. Al terminar, revisa el informe para ver si se omitió algún elemento o hubo errores.
 
 [Descargar](https://ost2pst.kirin.work/es-es/) · [Guía paso a paso](https://ost2pst.kirin.work/es-es/how-to-convert/) · [Convertir sin Outlook](https://ost2pst.kirin.work/es-es/without-outlook/)
+
+Con [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/es-es/ai-mcp/) puedes leer y buscar gratis todo el correo de tus OST y PST. Conecta Codex o Claude Desktop por MCP para localizar facturas PDF en dos buzones y detectar duplicados antes de guardarlas.
 
 <a name="fr-fr"></a>
 
@@ -511,6 +530,8 @@ Fermez Outlook s’il est ouvert. Faites glisser une copie du fichier OST dans l
 
 [Télécharger](https://ost2pst.kirin.work/fr-fr/) · [Guide pas à pas](https://ost2pst.kirin.work/fr-fr/how-to-convert/) · [Convertir sans Outlook](https://ost2pst.kirin.work/fr-fr/without-outlook/)
 
+[MailArchive Pro 2.0](https://mailarchivepro.kirin.work/fr-fr/ai-mcp/) permet de lire et de rechercher gratuitement tous les messages OST et PST. Connectez Codex ou Claude Desktop via MCP pour retrouver les factures PDF dans deux boîtes et repérer les doublons avant l’enregistrement.
+
 <a name="it-it"></a>
 
 ### Italiano · Come convertire OST in PST gratis senza Outlook
@@ -523,6 +544,8 @@ Chiudi Outlook se è aperto. Trascina una copia del file OST nella procedura gui
 
 [Scarica](https://ost2pst.kirin.work/it-it/) · [Guida passo passo](https://ost2pst.kirin.work/it-it/how-to-convert/) · [Convertire senza Outlook](https://ost2pst.kirin.work/it-it/without-outlook/)
 
+Con [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/it-it/ai-mcp/) puoi leggere e cercare gratis tutti i messaggi OST e PST. Collega Codex o Claude Desktop tramite MCP per trovare le fatture PDF in due caselle e individuare i duplicati prima di salvarle.
+
 <a name="pt-br"></a>
 
 ### Português (Brasil) · Como converter OST em PST grátis sem o Outlook
@@ -534,3 +557,5 @@ Mesmo sem acesso à conta original, você pode exportar as mensagens e os anexos
 Feche o Outlook se estiver aberto. Arraste uma cópia do OST para o assistente e escolha um nome para o novo arquivo PST. Ao terminar, consulte o relatório para identificar itens ignorados ou falhas na conversão.
 
 [Baixar](https://ost2pst.kirin.work/pt-br/) · [Guia passo a passo](https://ost2pst.kirin.work/pt-br/how-to-convert/) · [Converter sem o Outlook](https://ost2pst.kirin.work/pt-br/without-outlook/)
+
+Com o [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/pt-br/ai-mcp/), leia e pesquise gratuitamente todos os e-mails em OST e PST. Conecte o Codex ou o Claude Desktop via MCP para localizar faturas em PDF em duas caixas e identificar duplicatas antes de salvar.
