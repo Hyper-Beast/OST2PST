@@ -23,6 +23,7 @@ constexpr wchar_t kMailArchiveProUrl[] = L"https://mailarchivepro.kirin.work/";
 constexpr wchar_t kProStoreUrl[] =
     L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app";
 constexpr COLORREF kPromoFill = RGB(245, 248, 252), kBadgeFill = RGB(232, 239, 251);
+constexpr COLORREF kViewerInk = RGB(0, 116, 79);
 constexpr COLORREF kMetricFill = RGB(247, 249, 253);
 constexpr int kMoreWidth = 88;
 int content_y(int height, int offset) {
@@ -163,7 +164,8 @@ Wizard::Wizard(Strings strings, UINT test_dpi, bool test_high_contrast)
 Wizard::~Wizard() {
     if (gdiplus_token_)
         Gdiplus::GdiplusShutdown(gdiplus_token_);
-    for (auto font : {body_font_, title_font_, small_font_, value_font_, emphasis_font_})
+    for (auto font :
+         {body_font_, title_font_, small_font_, value_font_, emphasis_font_, viewer_font_})
         if (font)
             DeleteObject(font);
     if (white_)
@@ -217,7 +219,8 @@ void Wizard::fonts() {
         DeleteObject(background_);
     white_ = CreateSolidBrush(high_contrast_ ? GetSysColor(COLOR_WINDOW) : RGB(255, 255, 255));
     background_ = CreateSolidBrush(high_contrast_ ? GetSysColor(COLOR_WINDOW) : kBackground);
-    for (auto* pair : {&body_font_, &title_font_, &small_font_, &value_font_, &emphasis_font_})
+    for (auto* pair :
+         {&body_font_, &title_font_, &small_font_, &value_font_, &emphasis_font_, &viewer_font_})
         if (*pair) {
             DeleteObject(*pair);
             *pair = nullptr;
@@ -238,11 +241,13 @@ void Wizard::fonts() {
     small_font_ = make(10, FW_NORMAL);
     value_font_ = make(20, FW_SEMIBOLD);
     emphasis_font_ = make(13, FW_SEMIBOLD);
+    viewer_font_ = make(11, FW_BOLD);
     for (HWND child = GetWindow(window_, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(body_font_), FALSE);
     if (heading_)
         SendMessageW(heading_, WM_SETFONT, reinterpret_cast<WPARAM>(title_font_), FALSE);
     SendMessageW(mailarchive_pro_, WM_SETFONT, reinterpret_cast<WPARAM>(emphasis_font_), FALSE);
+    SendMessageW(pro_viewer_, WM_SETFONT, reinterpret_cast<WPARAM>(viewer_font_), FALSE);
     for (auto child : {pro_author_, pro_description_})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     SendMessageW(compatibility_hint_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
@@ -295,9 +300,9 @@ void Wizard::build_controls() {
     INITCOMMONCONTROLSEX links{sizeof(links), ICC_LINK_CLASS};
     InitCommonControlsEx(&links);
     constexpr DWORD link_style = WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX;
-    mailarchive_pro_ = control(WC_LINK, link_start(kMailArchiveProUrl) + L"MailArchive Pro</a>",
-                               link_style, kMailArchivePro);
+    mailarchive_pro_ = control(WC_LINK, L"", link_style, kMailArchivePro);
     pro_author_ = control(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, kProAuthor);
+    pro_viewer_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kProViewer);
     pro_description_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kProDescription);
     pro_store_ = control(WC_LINK, L"", link_style, kProStore);
     fonts();
@@ -320,20 +325,31 @@ void Wizard::layout_promo(int width, int top, int height) {
     const int right = promo_box_.right - px(18) - store.cx;
     const int mid = (promo_box_.top + promo_box_.bottom) / 2;
     const int available = right - px(16) - x;
-    RECT desc{0, 0, available, 0};
-    auto copy = strings_.get(Text::pro_description);
-    DrawTextW(dc, copy.c_str(), -1, &desc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    const auto measure = [&](HWND child, int max_width) {
+        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(child, WM_GETFONT, 0, 0)));
+        RECT rect{0, 0, max_width, 0};
+        const auto copy = text(child);
+        return DrawTextW(dc, copy.c_str(), -1, &rect, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    };
+    // The store link shares the viewer row. Allow the description below it to use the full width.
+    const int description_width = promo_box_.right - px(18) - x;
+    const int viewer = std::max(measure(pro_viewer_, available), static_cast<int>(store.cy));
+    const int desc = measure(pro_description_, description_width);
     SelectObject(dc, old);
     ReleaseDC(window_, dc);
     const int line = std::max(site.cy, badge.cy + px(4));
-    const int y = mid - (line + px(3) + desc.bottom) / 2;
+    const int gap = px(3);
+    const int y = mid - (line + viewer + desc + 2 * gap) / 2;
     MoveWindow(mailarchive_pro_, x, y + (line - site.cy) / 2, site.cx + px(3), site.cy, TRUE);
     const int left = x + site.cx + px(12);
     author_box_ = {left, y, left + badge.cx + px(18), y + line};
     MoveWindow(pro_author_, left + px(8), y + (line - badge.cy) / 2, badge.cx + px(2), badge.cy,
                TRUE);
-    MoveWindow(pro_description_, x, y + line + px(3), available, desc.bottom, TRUE);
-    MoveWindow(pro_store_, right, mid - store.cy / 2, store.cx + px(3), store.cy, TRUE);
+    const int viewer_y = y + line + gap;
+    MoveWindow(pro_viewer_, x, viewer_y, available, viewer, TRUE);
+    MoveWindow(pro_description_, x, viewer_y + viewer + gap, description_width, desc, TRUE);
+    MoveWindow(pro_store_, right, viewer_y + (viewer - store.cy) / 2, store.cx + px(3), store.cy,
+               TRUE);
 }
 void Wizard::layout() {
     RECT r;
@@ -352,8 +368,8 @@ void Wizard::layout() {
     place(heading_, left + heading_inset, y(22), content - heading_inset, 44);
     place(intro_, left, y(82), content, 24);
     const int browse_width = 160;
-    const int promo_height = compact ? 66 : 74;
-    const int promo_y = height - 88 - (compact ? 12 : 18) - promo_height;
+    const int promo_height = compact ? 78 : 86;
+    const int promo_y = height - 88 - (compact ? 12 : 14) - promo_height;
     layout_promo(width, promo_y, promo_height);
     if (step_ == 0) {
         const int picker_y = y(120);
@@ -423,9 +439,13 @@ void Wizard::page(bool focus) {
     show(more_, true);
     show(intro_, step_ == 0);
     caption(intro_, strings_.get(Text::source_intro));
-    for (auto child : {mailarchive_pro_, pro_author_, pro_description_, pro_store_})
+    for (auto child : {mailarchive_pro_, pro_author_, pro_viewer_, pro_description_, pro_store_})
         show(child, true);
+    caption(mailarchive_pro_, link_start(kMailArchiveProUrl) +
+                                  strings_.format(Text::pro_site, L"MailArchive Pro 2.0") +
+                                  L" ↗</a>");
     caption(pro_author_, strings_.get(Text::pro_author));
+    caption(pro_viewer_, strings_.get(Text::pro_viewer));
     caption(pro_description_, strings_.get(Text::pro_description));
     caption(pro_store_, link_start(kProStoreUrl) + strings_.get(Text::pro_store) + L" ↗</a>");
     caption(more_, strings_.get(Text::more) + L" ▾");
@@ -1131,7 +1151,8 @@ bool Wizard::layout_valid() const {
             r.right <= r.left || r.bottom <= r.top)
             return false;
         const bool promo = child == mailarchive_pro_ || child == pro_store_ ||
-                           child == pro_author_ || child == pro_description_;
+                           child == pro_author_ || child == pro_viewer_ ||
+                           child == pro_description_;
         RECT overlap;
         if (promo) {
             if (child == pro_author_)
@@ -1282,10 +1303,13 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
         SetTextColor(dc, high_contrast_               ? GetSysColor(COLOR_WINDOWTEXT)
                          : child == heading_ || value ? kInk
                                                       : kMuted);
-        if (!high_contrast_ && (child == pro_author_ || child == pro_description_ ||
-                                child == pro_store_ || child == mailarchive_pro_)) {
+        if (!high_contrast_ &&
+            (child == pro_author_ || child == pro_viewer_ || child == pro_description_ ||
+             child == pro_store_ || child == mailarchive_pro_)) {
             if (child == pro_author_)
                 SetTextColor(dc, RGB(46, 77, 141));
+            else if (child == pro_viewer_)
+                SetTextColor(dc, kViewerInk);
             SetBkColor(dc, child == pro_author_ ? kBadgeFill : kPromoFill);
             SetDCBrushColor(dc, child == pro_author_ ? kBadgeFill : kPromoFill);
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));

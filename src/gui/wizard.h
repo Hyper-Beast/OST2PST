@@ -23,6 +23,7 @@ enum ControlId {
     kProStore,
     kProAuthor,
     kProDescription,
+    kProViewer,
     kFirstLanguage = 1000
 };
 class Wizard {
@@ -42,13 +43,14 @@ class Wizard {
          resume_ = nullptr, heading_ = nullptr, label_ = nullptr, note_ = nullptr, phase_ = nullptr,
          progress_ = nullptr, processed_ = nullptr, elapsed_ = nullptr, location_ = nullptr,
          more_ = nullptr, mailarchive_pro_ = nullptr, intro_ = nullptr;
-    HWND pro_store_ = nullptr, pro_author_ = nullptr, pro_description_ = nullptr;
+    HWND pro_store_ = nullptr, pro_author_ = nullptr, pro_viewer_ = nullptr,
+         pro_description_ = nullptr;
     RECT promo_box_{}, author_box_{};
     HWND compatibility_ = nullptr, compatibility_hint_ = nullptr;
     bool outlook_compatibility_ = false;
     HWND stat_labels_[3]{}, stat_values_[3]{};
     HFONT body_font_ = nullptr, title_font_ = nullptr, small_font_ = nullptr, value_font_ = nullptr,
-          emphasis_font_ = nullptr;
+          emphasis_font_ = nullptr, viewer_font_ = nullptr;
     HBRUSH white_ = nullptr, background_ = nullptr;
     ULONG_PTR gdiplus_token_ = 0;
     UINT dpi_ = 96, test_dpi_ = 0;

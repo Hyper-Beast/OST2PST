@@ -30,23 +30,37 @@ if the [file format is supported](#features-and-scope). Only locally cached mail
 
 ![OST2PST in English: select or drop an OST file to start the conversion wizard](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/ost2pst-home-en.png)
 
-## Find mail and attachments with AI in MailArchive Pro 2.0
+## Free OST and PST viewer · MailArchive Pro 2.0
 
-[MailArchive Pro](https://mailarchivepro.kirin.work/) is a separate Windows app from the same developer.
-Open the original OST or the PST you just created. Read and search all available mail for free,
-view MSG and EML files, or check, repair, split and merge PSTs without Outlook.
+**Read and search all available mail for free, with no limits.** Open the original OST
+or the PST you just created. You can start reading without converting anything or installing Outlook.
+[MailArchive Pro](https://mailarchivepro.kirin.work/) is an optional Windows app from the same developer.
 
-In version 2.0, connect **Codex, Claude Desktop or DeepSeek Harness** to 19 local MCP tools.
-Try asking “Find PDF invoices in these two mailboxes. List the date, sender and filename.
-Check for duplicates before I decide what to save.”
+[Get it free on Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github) · [Preview the viewer](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/mailarchive-pro-preview-en.png) · [Compare editions](https://mailarchivepro.kirin.work/pricing/)
 
-The free edition searches two mailboxes together and includes 50 metered MCP operations,
-20 message exports and 20 attachment opens or saves. The existing lifetime unlock removes
-these limits. AI clients may send results to their model provider. OST2PST itself stays offline.
+| MailArchive Pro feature | Free edition |
+| --- | --- |
+| Read and search OST, PST, MSG and EML files | **Free, unlimited** |
+| Convert OST to PST, check, [repair](https://mailarchivepro.kirin.work/free-pst-repair/), [split and merge PSTs](https://mailarchivepro.kirin.work/free-pst-tools/) on the desktop | **Free, unlimited** |
+| Search multiple mailboxes together | 2 at a time |
+| Export messages to MSG, EML or PDF | 20 messages |
+| Open or save attachments | 20 operations combined |
+| Ask AI to search mail or run other metered tools | 50 operations. One question can trigger several operations. |
 
-[Try the AI examples](https://mailarchivepro.kirin.work/ai-mcp/) · [Compare editions](https://mailarchivepro.kirin.work/pricing/) · [Get MailArchive Pro on the Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
+One lifetime purchase removes these limits. Existing lifetime unlocks stay valid after upgrading.
+OST2PST works independently and converts entire supported mailboxes for free.
 
-![MailArchive Pro in English: email preview with formatted text, an inline image, a table and an attachment](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/mailarchive-pro-preview-en.png)
+### Ask AI to find the answer in an attachment
+
+Connect **Codex, Claude Desktop or DeepSeek Harness** to MailArchive Pro's
+[19 local MCP tools](https://mailarchivepro.kirin.work/ai-mcp/#ai-tools).
+In this example, none of the subjects mentions a fiber tester. A follow-up question
+finds the price in a PDF and identifies the email it came from.
+
+[![AI finds three parts inquiries, then cites the PDF containing the fiber tester price](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/mailarchive-pro-ai-en.gif)](https://mailarchivepro.kirin.work/ai-mcp/#ai-demo)
+
+MailArchive Pro processes mail locally. Your AI client may send results or message content
+to its provider. Data retention and training use depend on its terms and your settings.
 
 ## Features and scope
 
@@ -107,6 +121,14 @@ to overwrite an existing folder or archive. The executable runs both the wizard 
 without a separate .NET or VC++ runtime installation. The wizard starts the same executable
 in a background process for conversion. Its DPI APIs require Windows 10 1607 or later.
 Native testing used Windows 11 x64. See the [Store MSIX build instructions](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
+
+## Changes in 1.2.8.0
+
+The wizard now highlights the optional free OST and PST viewer in all ten languages.
+The link on the left opens the MailArchive Pro website. The link on the right opens
+Microsoft Store. The conversion engine and command-line options are unchanged.
+
+Finish interrupted conversions with the original executable, paths and options before upgrading.
 
 ## Changes in 1.2.7.0
 
@@ -446,7 +468,17 @@ OST2PST 是一款适用于 Windows 的免费开源 OST 转 PST 工具。转换�
 
 [官网下载](https://ost2pst.kirin.work/zh-cn/) · [转换教程](https://ost2pst.kirin.work/zh-cn/how-to-convert/) · [没有 Outlook 或原账号怎么办？](https://ost2pst.kirin.work/zh-cn/without-outlook/)
 
-用 [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/zh-cn/ai-mcp/) 免费查阅 OST 和 PST 中的全部邮件。连接 Codex 或 Claude Desktop 后，可以让 AI 通过 MCP 找出两个邮箱中的 PDF 发票，列出重复附件再决定保存哪些。
+**[免费 OST / PST 邮件查看器 · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/zh-cn/)**
+
+无需安装 Outlook，也不用先转换。直接打开原始 OST 或转换后的 PST，查看和搜索全部可读邮件，免费，无任何限制。在桌面端将 OST 转为 PST，或检查、修复、拆分与合并 PST，均免费，无任何限制。
+
+用 Codex、Claude Desktop 或 DeepSeek Harness 查找本机邮件、对比报价、整理附件。你可以随时取消任务。[观看 AI 查邮件演示](https://mailarchivepro.kirin.work/zh-cn/ai-mcp/#ai-demo)
+
+免费版可同时查询 2 个邮箱，导出 20 封邮件，打开和保存附件共 20 次，另含 50 次计入额度的 AI 操作。一次买断即可解除上述免费版额度和联合查询数量限制，无需订阅。已购买永久解锁的用户更新后继续有效。
+
+MailArchive Pro 在本机处理邮件，不会自行上传邮件或附件。AI 客户端可能将邮件内容发送给服务商。数据是否用于训练取决于服务条款和你的隐私设置。
+
+[价格](https://mailarchivepro.kirin.work/zh-cn/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="zh-tw"></a>
 
@@ -460,7 +492,17 @@ OST2PST 是適用於 Windows 的免費開放原始碼工具。無須安裝 Outlo
 
 [官網下載](https://ost2pst.kirin.work/zh-tw/) · [轉換教學](https://ost2pst.kirin.work/zh-tw/how-to-convert/) · [未安裝 Outlook 時如何轉換？](https://ost2pst.kirin.work/zh-tw/without-outlook/)
 
-用 [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/zh-tw/ai-mcp/) 免費查閱 OST 和 PST 中的所有郵件。連接 Codex 或 Claude Desktop 後，可請 AI 透過 MCP 找出兩個信箱中的 PDF 發票，先列出重複附件再決定要儲存哪些。
+**[免費 OST / PST 郵件檢視器 · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/zh-tw/)**
+
+無須安裝 Outlook，也不用先轉檔。直接開啟原始 OST 或轉換後的 PST，免費檢視及搜尋所有可讀郵件，無任何限制。在桌面版將 OST 轉為 PST，或檢查、修復、分割與合併 PST，均免費，無任何限制。
+
+使用 Codex、Claude Desktop 或 DeepSeek Harness 搜尋本機郵件、比較報價、整理附件。你可以隨時取消工作。[觀看 AI 搜尋郵件示範](https://mailarchivepro.kirin.work/zh-tw/ai-mcp/#ai-demo)
+
+免費版可同時搜尋 2 個信箱、匯出 20 封郵件、開啟與儲存附件共 20 次，另含 50 次計入額度的 AI 操作。一次買斷即可解除上述免費版額度和搜尋信箱數量限制，無須訂閱。已購買永久解鎖的使用者更新後繼續有效。
+
+MailArchive Pro 在本機處理郵件，不會自行上傳郵件或附件。AI 用戶端可能將郵件內容傳送給服務供應商。資料是否用於訓練取決於服務條款和你的隱私設定。
+
+[價格](https://mailarchivepro.kirin.work/zh-tw/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="ja-jp"></a>
 
@@ -474,7 +516,17 @@ Outlook を起動している場合は終了します。OST のコピーをウ�
 
 [ダウンロード](https://ost2pst.kirin.work/ja-jp/) · [変換手順](https://ost2pst.kirin.work/ja-jp/how-to-convert/) · [Outlook がない場合](https://ost2pst.kirin.work/ja-jp/without-outlook/)
 
-[MailArchive Pro 2.0](https://mailarchivepro.kirin.work/ja-jp/ai-mcp/) なら OST と PST のメールをすべて無料で閲覧できます。Codex や Claude Desktop を MCP で接続すると、2 つのメールボックスから請求書の PDF を探し、保存前に重複を確認できます。
+**[無料の OST・PST メールビューアー · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/ja-jp/)**
+
+Outlook も事前の変換も不要です。元の OST や変換後の PST にある読み取り可能なメールをすべて無料・無制限で閲覧、検索できます。デスクトップでの OST から PST への変換や PST の検査、修復、分割、結合も無料・無制限です。
+
+Codex、Claude Desktop、DeepSeek Harness でローカルのメールを検索し、見積もりを比較したり、添付ファイルを整理したりできます。処理はいつでもキャンセルできます。[AI でメールを探すデモを見る](https://mailarchivepro.kirin.work/ja-jp/ai-mcp/#ai-demo)
+
+無料版では最大 2 個のメールボックスを同時に検索できます。メールの書き出しは 20 通、添付ファイルを開く操作と保存は合計 20 回、回数にカウントされる AI 操作は 50 回までです。買い切りで利用回数と同時検索数の制限を解除できます。定期購入は不要で、購入済みのライセンスは更新後も有効です。
+
+MailArchive Pro はメールを端末内で処理し、メールや添付ファイルをアップロードしません。AI クライアントがメールの内容をサービス提供者に送信する場合があります。学習への利用は規約とプライバシー設定によります。
+
+[料金](https://mailarchivepro.kirin.work/ja-jp/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="ko-kr"></a>
 
@@ -488,7 +540,17 @@ Outlook이 실행 중이면 종료하세요. OST 파일의 복사본을 변환 �
 
 [다운로드](https://ost2pst.kirin.work/ko-kr/) · [변환 방법](https://ost2pst.kirin.work/ko-kr/how-to-convert/) · [Outlook 없이 변환하기](https://ost2pst.kirin.work/ko-kr/without-outlook/)
 
-[MailArchive Pro 2.0](https://mailarchivepro.kirin.work/ko-kr/ai-mcp/)에서 OST와 PST의 모든 메일을 무료로 읽고 검색하세요. Codex나 Claude Desktop을 MCP로 연결하면 두 사서함에서 PDF 청구서를 찾고 저장하기 전에 중복 파일을 확인할 수 있습니다.
+**[무료 OST 및 PST 메일 뷰어 · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/ko-kr/)**
+
+Outlook 설치나 사전 변환 없이 원본 OST 또는 변환된 PST에서 읽을 수 있는 모든 메일을 무료로 제한 없이 열람하고 검색하세요. 데스크톱에서 OST를 PST로 변환하거나 PST를 검사, 복구, 분할, 병합하는 기능도 무료이며 제한이 없습니다.
+
+Codex, Claude Desktop 또는 DeepSeek Harness로 로컬 메일을 찾고 견적을 비교하며 첨부 파일을 정리하세요. 작업은 언제든 취소할 수 있습니다. [AI 메일 검색 데모 보기](https://mailarchivepro.kirin.work/ko-kr/ai-mcp/#ai-demo)
+
+무료 버전에서는 사서함 2개를 동시에 검색하고 메일 20개를 내보낼 수 있습니다. 첨부 파일 열기와 저장은 합계 20회, 횟수에 포함되는 AI 작업은 50회까지 가능합니다. 한 번 구매하면 사용량 및 동시 검색 제한이 해제됩니다. 구독이 필요 없으며 기존 영구 구매는 업데이트 후에도 유효합니다.
+
+MailArchive Pro는 메일을 로컬에서 처리하며 메일이나 첨부 파일을 업로드하지 않습니다. AI 클라이언트가 메일 내용을 서비스 제공업체로 전송할 수 있습니다. 학습에 사용되는지는 약관 및 개인정보 설정에 따라 다릅니다.
+
+[가격](https://mailarchivepro.kirin.work/ko-kr/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="de-de"></a>
 
@@ -502,7 +564,17 @@ Schließen Sie Outlook, falls es läuft. Ziehen Sie eine Kopie der OST-Datei in 
 
 [Download](https://ost2pst.kirin.work/de-de/) · [Schritt-für-Schritt-Anleitung](https://ost2pst.kirin.work/de-de/how-to-convert/) · [Konvertieren ohne Outlook](https://ost2pst.kirin.work/de-de/without-outlook/)
 
-Mit [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/de-de/ai-mcp/) lesen und durchsuchen Sie alle OST- und PST-Mails kostenlos. Verbinden Sie Codex oder Claude Desktop per MCP, um PDF-Rechnungen in zwei Postfächern zu finden und vor dem Speichern auf Duplikate zu prüfen.
+**[Kostenloser OST- und PST-Viewer · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/de-de/)**
+
+Öffnen Sie die ursprüngliche OST oder die konvertierte PST ohne Outlook. Sie können alle lesbaren E-Mails kostenlos und unbegrenzt lesen und durchsuchen, auch ohne vorherige Konvertierung. Auch die Umwandlung von OST in PST sowie das Prüfen, Reparieren, Teilen und Zusammenführen von PST-Dateien sind auf dem Desktop kostenlos und unbegrenzt.
+
+Mit Codex, Claude Desktop oder DeepSeek Harness finden Sie lokale E-Mails, vergleichen Angebote und ordnen Anhänge. Aufträge lassen sich jederzeit abbrechen. [KI-Suche im Beispiel ansehen](https://mailarchivepro.kirin.work/de-de/ai-mcp/#ai-demo)
+
+Kostenlos sind die gleichzeitige Suche in 2 Postfächern, der Export von 20 E-Mails, insgesamt 20 Vorgänge zum Öffnen oder Speichern von Anhängen und 50 gezählte KI-Aktionen. Ein einmaliger Kauf hebt diese Nutzungs- und Suchlimits dauerhaft auf. Es gibt kein Abo. Bestehende Käufe bleiben nach dem Update gültig.
+
+MailArchive Pro verarbeitet E-Mails lokal und lädt keine Nachrichten oder Anhänge hoch. Ihr KI-Client kann E-Mail-Inhalte an den Anbieter senden. Ob dieser sie zum Training nutzen darf, hängt von den Bedingungen und Ihren Datenschutzeinstellungen ab.
+
+[Preise](https://mailarchivepro.kirin.work/de-de/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="es-es"></a>
 
@@ -516,7 +588,17 @@ Cierra Outlook si está abierto. Arrastra una copia del OST al asistente y elige
 
 [Descargar](https://ost2pst.kirin.work/es-es/) · [Guía paso a paso](https://ost2pst.kirin.work/es-es/how-to-convert/) · [Convertir sin Outlook](https://ost2pst.kirin.work/es-es/without-outlook/)
 
-Con [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/es-es/ai-mcp/) puedes leer y buscar gratis todo el correo de tus OST y PST. Conecta Codex o Claude Desktop por MCP para localizar facturas PDF en dos buzones y detectar duplicados antes de guardarlas.
+**[Visor de OST y PST gratuito · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/es-es/)**
+
+Abre el OST original o el PST convertido sin Outlook ni conversiones previas. Lee y busca todos los mensajes disponibles gratis y sin límites. La conversión de OST a PST y las funciones de comprobación, reparación, división y combinación de PST en el escritorio también son gratuitas y sin límites.
+
+Usa Codex, Claude Desktop o DeepSeek Harness para buscar correos locales, comparar presupuestos y organizar adjuntos. Puedes cancelar las tareas en cualquier momento. [Ver cómo la IA busca correos](https://mailarchivepro.kirin.work/es-es/ai-mcp/#ai-demo)
+
+La versión gratuita permite buscar en 2 buzones a la vez, exportar 20 mensajes, abrir o guardar adjuntos 20 veces en total y realizar 50 operaciones de IA sujetas al límite. Un pago único elimina estos límites de uso y búsqueda, sin suscripción. Las compras anteriores siguen vigentes después de actualizar.
+
+MailArchive Pro procesa el correo en tu equipo y no sube mensajes ni adjuntos a Internet. Tu cliente de IA puede enviar correos al proveedor. Su uso para entrenamiento depende de las condiciones del servicio y de tu configuración de privacidad.
+
+[Precios](https://mailarchivepro.kirin.work/es-es/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="fr-fr"></a>
 
@@ -530,7 +612,17 @@ Fermez Outlook s’il est ouvert. Faites glisser une copie du fichier OST dans l
 
 [Télécharger](https://ost2pst.kirin.work/fr-fr/) · [Guide pas à pas](https://ost2pst.kirin.work/fr-fr/how-to-convert/) · [Convertir sans Outlook](https://ost2pst.kirin.work/fr-fr/without-outlook/)
 
-[MailArchive Pro 2.0](https://mailarchivepro.kirin.work/fr-fr/ai-mcp/) permet de lire et de rechercher gratuitement tous les messages OST et PST. Connectez Codex ou Claude Desktop via MCP pour retrouver les factures PDF dans deux boîtes et repérer les doublons avant l’enregistrement.
+**[Visionneuse OST et PST gratuite · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/fr-fr/)**
+
+Ouvrez le fichier OST d’origine ou le PST obtenu sans Outlook ni conversion préalable. Consultez et recherchez tous les messages lisibles gratuitement et sans limite. Sur ordinateur, la conversion OST en PST ainsi que la vérification, la réparation, le fractionnement et la fusion de PST sont aussi gratuits et illimités.
+
+Avec Codex, Claude Desktop ou DeepSeek Harness, retrouvez des e-mails locaux, comparez des devis et classez vos pièces jointes. Vous pouvez annuler une tâche à tout moment. [Voir la recherche par IA en action](https://mailarchivepro.kirin.work/fr-fr/ai-mcp/#ai-demo)
+
+La version gratuite permet de rechercher dans 2 boîtes à la fois, d’exporter 20 messages, d’ouvrir ou d’enregistrer des pièces jointes 20 fois au total et d’effectuer 50 opérations d’IA décomptées. Un achat unique lève ces limites d’utilisation et de recherche, sans abonnement. Votre achat à vie reste valable après la mise à jour.
+
+MailArchive Pro traite vos messages sur votre PC et ne transfère ni e-mails ni pièces jointes en ligne. Votre client d’IA peut transmettre le contenu des messages au fournisseur. Son utilisation pour l’entraînement dépend des conditions du service et de vos paramètres de confidentialité.
+
+[Tarifs](https://mailarchivepro.kirin.work/fr-fr/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="it-it"></a>
 
@@ -544,7 +636,17 @@ Chiudi Outlook se è aperto. Trascina una copia del file OST nella procedura gui
 
 [Scarica](https://ost2pst.kirin.work/it-it/) · [Guida passo passo](https://ost2pst.kirin.work/it-it/how-to-convert/) · [Convertire senza Outlook](https://ost2pst.kirin.work/it-it/without-outlook/)
 
-Con [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/it-it/ai-mcp/) puoi leggere e cercare gratis tutti i messaggi OST e PST. Collega Codex o Claude Desktop tramite MCP per trovare le fatture PDF in due caselle e individuare i duplicati prima di salvarle.
+**[Lettore OST e PST gratuito · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/it-it/)**
+
+Apri l’OST originale o il PST convertito senza Outlook né conversioni preliminari. Leggi e cerca tutti i messaggi accessibili gratuitamente e senza limiti. Sul desktop anche la conversione da OST a PST e le funzioni di verifica, riparazione, divisione e unione dei PST sono gratuite e illimitate.
+
+Con Codex, Claude Desktop o DeepSeek Harness puoi cercare email locali, confrontare preventivi e ordinare gli allegati. Puoi annullare le attività in qualsiasi momento. [Guarda la ricerca con IA in azione](https://mailarchivepro.kirin.work/it-it/ai-mcp/#ai-demo)
+
+La versione gratuita consente di cercare in 2 caselle insieme, esportare 20 messaggi, aprire o salvare allegati 20 volte in totale ed eseguire 50 operazioni di IA conteggiate. Un acquisto unico rimuove questi limiti di utilizzo e ricerca, senza abbonamento. Gli acquisti permanenti precedenti restano validi dopo l’aggiornamento.
+
+MailArchive Pro elabora la posta sul PC e non carica messaggi o allegati online. Il client di IA può inviare i messaggi al fornitore. Il loro uso per l’addestramento dipende dalle condizioni del servizio e dalle impostazioni sulla privacy.
+
+[Prezzi](https://mailarchivepro.kirin.work/it-it/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)
 
 <a name="pt-br"></a>
 
@@ -558,4 +660,14 @@ Feche o Outlook se estiver aberto. Arraste uma cópia do OST para o assistente e
 
 [Baixar](https://ost2pst.kirin.work/pt-br/) · [Guia passo a passo](https://ost2pst.kirin.work/pt-br/how-to-convert/) · [Converter sem o Outlook](https://ost2pst.kirin.work/pt-br/without-outlook/)
 
-Com o [MailArchive Pro 2.0](https://mailarchivepro.kirin.work/pt-br/ai-mcp/), leia e pesquise gratuitamente todos os e-mails em OST e PST. Conecte o Codex ou o Claude Desktop via MCP para localizar faturas em PDF em duas caixas e identificar duplicatas antes de salvar.
+**[Visualizador gratuito de OST e PST · MailArchive Pro 2.0](https://mailarchivepro.kirin.work/pt-br/)**
+
+Abra o OST original ou o PST convertido sem Outlook nem conversão prévia. Leia e pesquise todas as mensagens disponíveis de graça e sem limites. No computador, a conversão de OST para PST e as funções de verificar, reparar, dividir e mesclar arquivos PST também são gratuitas e ilimitadas.
+
+Use o Codex, o Claude Desktop ou o DeepSeek Harness para encontrar e-mails locais, comparar orçamentos e organizar anexos. Você pode cancelar tarefas a qualquer momento. [Veja a pesquisa com IA em ação](https://mailarchivepro.kirin.work/pt-br/ai-mcp/#ai-demo)
+
+A versão gratuita permite pesquisar em 2 caixas de correio ao mesmo tempo, exportar 20 mensagens, abrir ou salvar anexos 20 vezes no total e realizar 50 operações de IA contabilizadas. Uma compra única remove esses limites de uso e pesquisa, sem assinatura. Compras vitalícias anteriores continuam válidas após a atualização.
+
+O MailArchive Pro processa os e-mails no seu computador e não envia mensagens nem anexos para a internet. Seu cliente de IA pode enviar mensagens ao provedor. O uso para treinamento depende dos termos do serviço e das suas configurações de privacidade.
+
+[Preços](https://mailarchivepro.kirin.work/pt-br/pricing/) · [Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github)

@@ -209,10 +209,19 @@ void check_links(HWND w) {
     check(url(GetDlgItem(w, kProStore)) ==
               L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app",
           "Pro Store link");
-    for (int id : {kProStore, kProAuthor, kProDescription}) {
+    for (int id : {kProStore, kProAuthor, kProViewer, kProDescription}) {
         auto child = GetDlgItem(w, id);
         check(IsWindowVisible(child) && !caption(child).empty(), "localized promotion content");
     }
+    const auto viewer = GetDlgItem(w, kProViewer);
+    const auto headline = caption(viewer);
+    check(headline.find(L"OST") != std::wstring::npos &&
+              headline.find(L"PST") != std::wstring::npos,
+          "viewer headline identifies both file formats");
+    LOGFONTW font{};
+    const auto face = reinterpret_cast<HFONT>(SendMessageW(viewer, WM_GETFONT, 0, 0));
+    check(GetObjectW(face, sizeof(font), &font) && font.lfWeight >= FW_BOLD,
+          "viewer headline uses a bold font");
     RECT link;
     GetWindowRect(promo, &link);
     for (HWND child = GetWindow(w, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
@@ -507,6 +516,14 @@ int wmain(int argc, wchar_t** argv) {
                 const auto stem = std::filesystem::path(lang).string() + "-" + std::to_string(dpi);
                 check(ui.layout_valid(), "source layout");
                 check_links(w);
+                const Strings localized({lang});
+                check(caption(GetDlgItem(w, kMailArchivePro))
+                              .find(localized.format(Text::pro_site, L"MailArchive Pro 2.0")) !=
+                          std::wstring::npos,
+                      "website link includes its localized destination");
+                check(caption(GetDlgItem(w, kProStore)).find(localized.get(Text::pro_store)) !=
+                          std::wstring::npos,
+                      "store link includes its localized destination");
                 screenshot(w, root / (stem + "-source.bmp"));
                 check(GetNextDlgTabItem(w, nullptr, FALSE) == GetDlgItem(w, kBrowse) &&
                           LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == kBrowse,
