@@ -122,6 +122,18 @@ without a separate .NET or VC++ runtime installation. The wizard starts the same
 in a background process for conversion. Its DPI APIs require Windows 10 1607 or later.
 Native testing used Windows 11 x64. See the [Store MSIX build instructions](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
 
+## Changes in 1.2.9.0
+
+Folder conversion now stops before writing if a damaged mailbox index could hide
+messages, even with `--force`. The `ostinfo --subset` and `--subtree` diagnostics
+also flag incomplete indexes. If you previously exported a folder from a damaged
+file, check the source copy with `--verify` before relying on that export.
+
+For applications using the archive library, measuring a resumed volume no longer
+publishes the PST or its reports.
+
+Finish interrupted conversions with the original executable, paths and options before upgrading.
+
 ## Changes in 1.2.8.0
 
 The wizard now highlights the optional free OST and PST viewer in all ten languages.

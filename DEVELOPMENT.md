@@ -635,6 +635,11 @@ An uninitialized minimal blank NameID map can verify structurally but fail full-
 Verification reports supported structural/context checks, unsupported structures and findings;
 it does not prove original content equivalence or Outlook acceptance.
 
+Folder conversion shares the full converter's index completeness check. A partial
+NBT can omit messages even when every remaining item reads successfully. Refuse
+before replacing any destination. The subset and subtree diagnostics can still
+show readable entries but must report index findings and exit 3.
+
 Read-only modes reject conversion flags before opening inputs. Numeric options start with an
 ASCII digit, parse fully, fit the destination range and obey option-specific zero rules. Preserve
 Unicode path display. Usage/I/O/output/recovery failures exit 1; unsupported input/explicit limits
@@ -656,6 +661,11 @@ Resume requires the ordered input identities and matching plan, volume, destinat
 options and converter identity. Do not reuse a journal after changing the plan.
 The `archive_interrupt` regression exercises interruption and recovery with disk-backed
 metadata. The library adds no archive switches to the standalone executable.
+
+Passing a non-null `measured` pointer to `archive::write` requests a size check.
+This can build and verify a staged candidate. On recovery it returns the size of
+the validated sealed or completed PST without publishing any remaining artifacts
+or running completion cleanup. Pass a null pointer for an actual write.
 
 ## 8. Verification
 
