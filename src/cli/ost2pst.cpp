@@ -19,6 +19,7 @@
 #include "ost2pst/ltp/ltp_read.h"
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/msg/emit.h"
+#include "ost2pst/msg/mailbox.h"
 #include "ost2pst/msg/subset.h"
 #include "ost2pst/ndb/probe.h"
 #include "ost2pst/ndb/report.h"
@@ -560,6 +561,10 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
         return kExitRefusal;
     }
 
+    const auto index = ost2pst::msg::validate_mailbox_index(census);
+    if (!index.ok())
+        return ost2pst::cli::report_input_error(index.error());
+
     ost2pst::ndb::BlockReadCounters counters;
     ost2pst::ndb::FailureLog failures(20);
     ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, counters,
@@ -579,6 +584,10 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
         return ost2pst::cli::input_error_exit(subset.error());
     }
     const ost2pst::msg::SubsetReport& extracted = subset.value();
+    if (extracted.fatal_io)
+        return ost2pst::cli::report_input_error(*extracted.fatal_io);
+    if (extracted.workspace_error)
+        return ost2pst::cli::report_input_error(*extracted.workspace_error);
 
     ost2pst::util::Result<ost2pst::msg::EmitOutcome> emitted =
         ost2pst::msg::build_emit_request(extracted, ost2pst::msg::EmitOptions());

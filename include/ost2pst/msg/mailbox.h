@@ -44,6 +44,9 @@ struct MailboxManifest {
     uint32_t last_associated_index = 32768;
 };
 
+// Both folder and full conversion enumerate messages from the complete source index.
+util::Status validate_mailbox_index(const ltp::LtpReadReport& census);
+
 // Uses the completed index, never scans payloads. All vectors and destination identities
 // have deterministic source-NID order; registry numbering uses sorted semantic identities.
 util::Result<MailboxManifest> build_mailbox_manifest(const ltp::LtpReadReport& census);

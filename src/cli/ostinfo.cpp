@@ -24,6 +24,7 @@
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/ltp/subtree_dump.h"
 #include "ost2pst/msg/inventory.h"
+#include "ost2pst/msg/mailbox.h"
 #include "ost2pst/msg/node_class.h"
 #include "ost2pst/msg/subset.h"
 #include "ost2pst/ndb/header.h"
@@ -1737,6 +1738,15 @@ int run_inventory(const FileReader& file, const std::string& shown_path,
     return status.clean ? kExitOk : kExitCorrupt;
 }
 
+bool report_index_findings(const LtpReadReport& census) {
+    const auto index = ost2pst::msg::validate_mailbox_index(census);
+    if (index.ok())
+        return false;
+    print_failures(census.failure_total, census.failures);
+    std::fprintf(stderr, "%s\n", ost2pst::util::format_error(index.error()).c_str());
+    return true;
+}
+
 int run_subset(const FileReader& file, const std::string& shown_path,
                const LtpReadOptions& ltp_options, const ost2pst::msg::SubsetOptions& subset_options,
                uint64_t subset_nid) {
@@ -1786,6 +1796,11 @@ int run_subset(const FileReader& file, const std::string& shown_path,
     }
     const ost2pst::msg::SubsetReport& report = built.value();
     print_subset(report, block_counters, subset_options);
+    if (report.fatal_io)
+        return ost2pst::cli::report_input_error(*report.fatal_io);
+    if (report.workspace_error)
+        return ost2pst::cli::report_input_error(*report.workspace_error);
+    const bool index_findings = report_index_findings(census);
     printf("RESOURCES\n");
     printf("  peak RSS          %llu bytes (%.1f MiB)\n",
            static_cast<unsigned long long>(peak_working_set_bytes()),
@@ -1804,7 +1819,7 @@ int run_subset(const FileReader& file, const std::string& shown_path,
         (report.object_values > report.object_values_carried
              ? report.object_values - report.object_values_carried
              : 0);
-    const bool clean = report.folder.pc_read && report.messages_skipped == 0 &&
+    const bool clean = !index_findings && report.folder.pc_read && report.messages_skipped == 0 &&
                        report.unreadable_values == 0 && report.rows_without_cells == 0 &&
                        report.messages_with_recipient_table ==
                            report.messages_read + report.attachments_embedded &&
@@ -1879,6 +1894,7 @@ int run_subtree(const FileReader& file, const std::string& shown_path,
     }
     const ost2pst::ltp::SubtreeDump& dump = dumped.value();
     print_subtree(dump, block_counters);
+    const bool index_findings = report_index_findings(census);
     printf("RESOURCES\n");
     printf("  peak RSS          %llu bytes (%.1f MiB)\n",
            static_cast<unsigned long long>(peak_working_set_bytes()),
@@ -1887,7 +1903,7 @@ int run_subtree(const FileReader& file, const std::string& shown_path,
     // A dump is clean when every block it opened decoded and every list it walked ran to the
     // end. A cap that cut a list short is not corruption, but it does mean the dump is not the
     // whole answer.
-    const bool clean = dump.failure_total == 0 && dump.stats.blocks_bad == 0 &&
+    const bool clean = !index_findings && dump.failure_total == 0 && dump.stats.blocks_bad == 0 &&
                        !dump.stats.stopped_early && !dump.capped;
     printf("\nRESULT: %s (%llu logged findings, %llu bad subnode blocks, %llu blocks not flagged"
            " Internal, %llu blocks not indexed%s)\n",

@@ -82,7 +82,7 @@ const char* coverage_kind_name(CoverageKind kind) {
     return "unknown";
 }
 
-Result<MailboxManifest> build_mailbox_manifest(const ltp::LtpReadReport& census) {
+util::Status validate_mailbox_index(const ltp::LtpReadReport& census) {
     if (census.refusal || !census.clean || census.failure_total || !census.errors.empty() ||
         !complete(census.bbt) || !complete(census.nbt) || census.nid_duplicates ||
         census.nodes.duplicates() || census.bbt_index.duplicates() ||
@@ -92,6 +92,13 @@ Result<MailboxManifest> build_mailbox_manifest(const ltp::LtpReadReport& census)
         return make_error(ErrorKind::kBadField, "mailbox.index", 0, census.nid_entries,
                           "BBT/NBT enumeration must be complete before allocating destination IDs");
     }
+    return {};
+}
+
+Result<MailboxManifest> build_mailbox_manifest(const ltp::LtpReadReport& census) {
+    auto index = validate_mailbox_index(census);
+    if (!index.ok())
+        return index.error();
     // Bound the NBT copy and destination mapping. The BBT remains owned by the census;
     // its workspace budget was already enforced by the source index reader.
     if (census.nodes.size() > 1000000)

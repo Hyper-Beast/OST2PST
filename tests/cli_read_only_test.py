@@ -1,5 +1,6 @@
 """M7 public CLI contract using synthetic stores, never a private mailbox."""
 import argparse
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -191,6 +192,30 @@ class CliContract(unittest.TestCase):
                              (True, ['--ltp', self.source]),
                              (True, ['--inventory', self.source])):
             self.expect(self.run_cli(*argv, reader=reader), 3, 'BTPAGE.pageTrailer')
+        self.assertEqual(self.snapshot(), before)
+
+    @unittest.skipUnless(BUILDER, 'requires the synthetic content builder')
+    def test_folder_refuses_partial_index_before_overwrite(self):
+        made = subprocess.run([BUILDER, self.source, '--complete', '32'],
+                              check=True, capture_output=True, timeout=10)
+        output = self.root / 'protected.pst'
+        self.expect(self.run_cli('--folder', '0x8082', self.source, output),
+                    0, '32 written', 'CONVERSION RESULT: complete')
+        for mode in ('--subset', '--subtree'):
+            self.expect(self.run_cli(mode, '0x8082', self.source, reader=True), 0, 'RESULT: clean')
+        data = bytearray(self.source.read_bytes())
+        # The fourth leaf of this generated fixture contains normal messages.
+        page = json.loads(made.stdout)['nbt'] + 4 * 512
+        self.assertIn(struct.pack('<Q', 0x200044), data[page:page+512])
+        data[page:page+512] = bytes(512)
+        self.source.write_bytes(data)
+        before = self.snapshot()
+        self.expect(self.run_cli('--folder', '0x8082', '--force', self.source, output),
+                    3, 'mailbox.index')
+        for mode in ('--subset', '--subtree'):
+            with self.subTest(mode=mode):
+                self.expect(self.run_cli(mode, '0x8082', self.source, reader=True),
+                            3, 'mailbox.index', 'RESULT: findings present')
         self.assertEqual(self.snapshot(), before)
 
     def test_full_manifest_failure_is_input_error_without_staging(self):
