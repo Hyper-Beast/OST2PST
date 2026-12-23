@@ -742,6 +742,10 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
             return invalid("full.completed_population", completed.terminal_items,
                            "completion receipt differs from the source manifest")
                 .error();
+        if (projection && projection->measured) {
+            *projection->measured = publication.file(writer::PublicationArtifact::kPst).size();
+            return static_cast<int>(completed.exit_code);
+        }
         auto cleaned = workspace.cleanup_completed(completed, hooks.cleanup);
         if (!cleaned.ok())
             std::fprintf(stderr, "conversion cleanup incomplete: %s\n",
@@ -947,11 +951,9 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
             return assembled.error();
         observe(FullPoint::kAssembled);
         const uint64_t candidate_size = candidate.size();
-        if (projection) {
+        if (projection && !projection->measured) {
             auto limit = projection->plan.volumes[projection->index].limit;
-            if (projection->measured)
-                *projection->measured = candidate_size;
-            else if (limit && candidate_size > limit)
+            if (limit && candidate_size > limit)
                 return invalid("archive.limit", candidate_size, "volume exceeds hard limit")
                     .error();
         }
@@ -968,8 +970,10 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         if (!verified.ok())
             return verified.error();
         observe(FullPoint::kVerified);
-        if (projection && projection->measured)
+        if (projection && projection->measured) {
+            *projection->measured = candidate_size;
             return complete ? 0 : 3;
+        }
         if (!projection) {
             auto stable = file.identity();
             if (!stable.ok())
@@ -993,6 +997,11 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
     } else if (!scaffold || committed_folders.size() != manifest.folders.size()) {
         return invalid("full.ready_finalization", 0, "sealed output has incomplete finalization")
             .error();
+    }
+    // Recovery has validated the sealed files. A size query must never advance publication.
+    if (projection && projection->measured) {
+        *projection->measured = publication.file(writer::PublicationArtifact::kPst).size();
+        return complete ? 0 : 3;
     }
     progress.show("publication", &ledger, manifest.items.size(), 0, true);
     if (projection) {

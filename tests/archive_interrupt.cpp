@@ -64,11 +64,16 @@ int wmain(int argc, wchar_t** argv) {
             return 5;
         return 0;
     }
+    uint64_t measured = 0;
+    const bool measure = step == L"measure";
     auto result =
-        archive::write(plan, 0, argv[2], step == L"resume" || step == L"changed", open, check);
+        archive::write(plan, 0, argv[2], step == L"resume" || step == L"changed" || measure, open,
+                       check, measure ? &measured : nullptr);
     if (!result.ok()) {
         std::fprintf(stderr, "%s\n", util::format_error(result.error()).c_str());
         return 1;
     }
+    if (measure)
+        std::printf("%llu\n", static_cast<unsigned long long>(measured));
     return result.value();
 }
