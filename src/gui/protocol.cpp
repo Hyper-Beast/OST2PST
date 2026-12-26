@@ -167,7 +167,7 @@ class Parser {
     }
     std::optional<Json> value(size_t depth) {
         space();
-        if (depth > 32 || pos_ == s_.size())
+        if (pos_ == s_.size())
             return {};
         Json v;
         const auto c = s_[pos_];
@@ -180,6 +180,9 @@ class Parser {
             return v;
         }
         if (c == '{' || c == '[') {
+            // Count the container itself even if it has no children.
+            if (depth >= 32)
+                return {};
             ++pos_;
             const bool object = c == '{';
             const char end = object ? '}' : ']';
@@ -274,6 +277,10 @@ bool counts_valid(const Counts& c) {
     uint64_t sum = c.normal;
     return add(sum, c.fai) && add(sum, c.skipped) && sum == c.terminal;
 }
+bool hex_id(std::string_view text, size_t length) {
+    return text.size() == length &&
+           text.find_first_not_of("0123456789abcdefABCDEF") == std::string_view::npos;
+}
 } // namespace
 const Json* Json::at(std::string_view key) const {
     if (kind != Kind::kObject)
@@ -331,8 +338,8 @@ std::optional<Json> read_report(const std::wstring& path) {
     return parse_json(bytes);
 }
 std::optional<Summary> decode_summary(const Json& v) {
-    if (v.uint_at("schema") != 1 || v.string_at("run_id").size() != 32 ||
-        v.string_at("source_sha256").size() != 64 ||
+    if (v.uint_at("schema") != 1 || !hex_id(v.string_at("run_id"), 32) ||
+        !hex_id(v.string_at("source_sha256"), 64) ||
         v.string_at("internal_verification") != "passed")
         return {};
     Summary s;
@@ -378,7 +385,7 @@ bool Session::consume(std::string_view line) {
         started = true;
         return true;
     }
-    if (!started)
+    if (!started || (error_seen && event != "result"))
         return fail();
     if (event == "progress") {
         static const std::vector<std::string> phases = {"identity",    "index",    "items",

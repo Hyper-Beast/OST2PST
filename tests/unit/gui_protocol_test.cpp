@@ -21,6 +21,10 @@ int main() {
     check(!parse_json("\"\\ud800\""));
     check(!parse_json(std::string("\"\xc0\xaf\"")));
     check(!parse_json(std::string(kMaxJsonBytes + 1, ' ')));
+    check(parse_json(std::string(32, '[') + "0" + std::string(32, ']')).has_value());
+    check(parse_json(std::string(32, '[') + std::string(32, ']')).has_value());
+    check(!parse_json(std::string(33, '[') + std::string(33, ']')));
+    check(!parse_json(std::string(32, '[') + "{}" + std::string(32, ']')));
     check(!parse_json(std::string(33, '[') + "0" + std::string(33, ']')));
     check(parse_json("\"\\ud83d\\ude00\"").has_value());
     Session state;
@@ -33,6 +37,11 @@ int main() {
     const std::string report =
         R"({"schema":1,"run_id":"00000000000000000000000000000000","source_sha256":"0000000000000000000000000000000000000000000000000000000000000000","internal_verification":"passed","status":"complete","exit_code":0,"folders":1,"items":2,"terminal":2,"converted_normal":1,"converted_fai":1,"skipped_corrupt":0,"skipped_unsupported":0,"failed":0,"recovered_items":0,"pst_bytes":65536})";
     const std::string start = R"({"schema":1,"event":"start","protocol":1})";
+    for (const auto key : {"source_sha256", "run_id"}) {
+        auto invalid = parse_json(report);
+        invalid->object[key].text.front() = 'z';
+        check(!decode_summary(*invalid));
+    }
     const std::string result =
         R"({"schema":1,"event":"result","exit_code":0,"status":"complete","report":)" + report +
         "}";
@@ -63,6 +72,9 @@ int main() {
     check(typed.consume(start));
     check(typed.consume(
         R"({"schema":1,"event":"error","scope":"input","kind":"bad-crc","field":"header.crc","offset":4,"value":3,"detail":"test"})"));
+    Session after_error = typed;
+    check(!after_error.consume(
+        R"({"schema":1,"event":"progress","phase":"items","total":1,"terminal":1,"normal":1,"fai":0,"skipped":0})"));
     check(typed.consume(R"({"schema":1,"event":"result","status":"failed","exit_code":3})"));
     check(typed.finish(3, false, parse_json(report)) == Verdict::kFailed);
     for (auto tag : {L"zh-CN", L"zh-SG", L"zh-Hans-TW", L"zh"})

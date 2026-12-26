@@ -62,14 +62,14 @@ void ProcessHost::run(std::wstring worker, std::wstring input, std::wstring outp
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     DWORD failure = 0;
     auto finish = [&] {
-        {
-            std::lock_guard lock(mutex_);
-            process_ = nullptr;
-            state_.launch_error = failure;
-            state_.verdict = state_.session.finish(state_.exit_code, state_.stop_observed,
-                                                   read_report(output + L".report.json"));
-            state_.finished = true;
-        }
+        std::lock_guard lock(mutex_);
+        process_ = nullptr;
+        state_.launch_error = failure;
+        state_.verdict = state_.session.finish(state_.exit_code, state_.stop_observed,
+                                               read_report(output + L".report.json"));
+        state_.finished = true;
+        // A caller can drain the queue and start another run as soon as snapshot()
+        // reports completion. Queue this asynchronous post before releasing the lock.
         notify();
     };
     if (!CreatePipe(&out_read.value, &out_write.value, &sa, 0) ||

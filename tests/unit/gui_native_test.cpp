@@ -41,7 +41,7 @@ bool until(const std::function<bool()>& predicate, DWORD timeout = 30000) {
     }
     return false;
 }
-void screenshot(HWND w, const std::filesystem::path& path) {
+void screenshot(HWND w, const std::filesystem::path& path, bool dispatch_pending = true) {
     RECT r;
     GetClientRect(w, &r);
     HDC dc = GetDC(w), memory = CreateCompatibleDC(dc);
@@ -57,7 +57,8 @@ void screenshot(HWND w, const std::filesystem::path& path) {
     bool captured = false;
     for (int attempt = 0; attempt < 20 && !captured; ++attempt) {
         RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-        pump();
+        if (dispatch_pending)
+            pump();
         Sleep(20); // Let the compositor commit newly shown/relayouted child controls.
         auto old = SelectObject(memory, bitmap);
         PatBlt(memory, 0, 0, r.right, r.bottom, BLACKNESS);
@@ -80,9 +81,11 @@ void screenshot(HWND w, const std::filesystem::path& path) {
     out.write(reinterpret_cast<const char*>(&header), sizeof(header));
     out.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(info.bmiHeader));
     out.write(reinterpret_cast<const char*>(data.data()), data.size());
+    out.close();
     DeleteObject(bitmap);
     DeleteDC(memory);
     ReleaseDC(w, dc);
+    check(out.good(), "write native screenshot");
 }
 std::wstring caption(HWND w) {
     std::wstring s(2048, L'\0');
@@ -347,9 +350,55 @@ int wmain(int argc, wchar_t** argv) {
         check(!IsWindowVisible(GetDlgItem(packaged, kPath)), "source has no path input");
         choose_file(packaged, source);
         click(packaged, kPrimary);
+        // The save dialog and a typed path must show the same recovery warning.
+        SendMessageW(packaged, WM_COMMAND, kFirstLanguage, 0);
+        const Strings english({L"en"});
+        const auto recovery_path = root / L"recovery.pst";
+        std::filesystem::create_directory(recovery_path.wstring() + L".work");
+        choose_file(packaged, recovery_path);
+        // Windows can re-enable the owner before IFileDialog::GetResult returns.
+        check(until(
+                  [&] {
+                      wchar_t selected[2048]{};
+                      SendMessageW(GetDlgItem(packaged, kPath), WM_GETTEXT, std::size(selected),
+                                   reinterpret_cast<LPARAM>(selected));
+                      return recovery_path == selected;
+                  },
+                  5000),
+              "save dialog updated the destination path");
+        const auto shows_recovery = [&] {
+            for (HWND child = GetWindow(packaged, GW_CHILD); child;
+                 child = GetWindow(child, GW_HWNDNEXT)) {
+                if (!IsWindowVisible(child))
+                    continue;
+                wchar_t value[1024]{};
+                SendMessageW(child, WM_GETTEXT, std::size(value), reinterpret_cast<LPARAM>(value));
+                if (english.get(Text::recovery) == value)
+                    return true;
+            }
+            return false;
+        };
+        check(shows_recovery(), "save dialog preserves recovery warning");
         const auto standalone_output = root / L"standalone.pst";
-        SendMessageW(GetDlgItem(packaged, kPath), WM_SETTEXT, 0,
-                     reinterpret_cast<LPARAM>(standalone_output.c_str()));
+        auto set_output = [&](const std::filesystem::path& target) {
+            SendMessageW(GetDlgItem(packaged, kPath), WM_SETTEXT, 0,
+                         reinterpret_cast<LPARAM>(target.c_str()));
+        };
+        set_output(standalone_output);
+        check(!shows_recovery(), "clearing the recovery path hides the warning");
+        set_output(recovery_path);
+        check(shows_recovery(), "typed workspace path shows a recovery warning");
+        const auto occupied = root / L"occupied.pst";
+        std::ofstream(occupied.wstring() + L".work") << "keep";
+        set_output(occupied);
+        check(!shows_recovery(), "regular work file must not offer recovery");
+        click(packaged, kPrimary);
+        check(IsWindowVisible(GetDlgItem(packaged, kBack)) && !std::filesystem::exists(occupied),
+              "occupied workspace refused before starting a worker");
+        std::string retained;
+        std::ifstream(occupied.wstring() + L".work") >> retained;
+        check(retained == "keep", "refused workspace file preserved");
+        set_output(standalone_output);
         click(packaged, kPrimary);
         check(until([&] { return IsWindowVisible(GetDlgItem(packaged, kReport)) != FALSE; }),
               "standalone wizard converts without a companion executable");
@@ -492,6 +541,8 @@ int wmain(int argc, wchar_t** argv) {
                       "incomplete or failed UI result");
                 check((IsWindowVisible(GetDlgItem(w, kReport)) != FALSE) == (input == incomplete),
                       "partial report distinct from failure");
+                check(!IsWindowVisible(GetDlgItem(w, kResume)),
+                      "a published incomplete report cannot be improved by resuming the same run");
                 check_links(w);
             }
             click(w, kPrimary);
@@ -541,10 +592,28 @@ int wmain(int argc, wchar_t** argv) {
                 screenshot(w, root / (stem + "-destination.bmp"));
                 auto output = root / (L"ui-" + std::to_wstring(++id) + L".pst");
                 SetWindowTextW(GetDlgItem(w, kPath), output.c_str());
-                click(w, kPrimary);
+                // A small fixture can finish during the resize checks. Keep the worker's
+                // posted updates queued until the synchronous progress capture is complete.
+                SendMessageW(w, WM_COMMAND, MAKEWPARAM(kPrimary, BN_CLICKED),
+                             reinterpret_cast<LPARAM>(GetDlgItem(w, kPrimary)));
+                SendMessageW(w, WM_TIMER, 1, 0);
+                check(IsWindowVisible(progress_control(w)), "progress page shown");
                 check(ui.layout_valid(), "progress layout");
                 check_links(w);
-                screenshot(w, root / (stem + "-progress.bmp"));
+                RECT outer{}, client{};
+                GetWindowRect(w, &outer);
+                GetClientRect(w, &client);
+                const int width = outer.right - outer.left, height = outer.bottom - outer.top;
+                const auto resize = [&](int cy) {
+                    SetWindowPos(w, nullptr, 0, 0, width, cy, SWP_NOMOVE | SWP_NOZORDER);
+                };
+                resize(MulDiv(540, dpi, 96));
+                check(ui.layout_valid(), "minimum height progress layout");
+                resize(height - client.bottom + MulDiv(560, dpi, 96));
+                check(ui.layout_valid(), "progress layout at the compact breakpoint");
+                resize(height);
+                screenshot(w, root / (stem + "-progress.bmp"), false);
+                check(IsWindowVisible(progress_control(w)), "captured progress before result");
                 check(until([&] { return IsWindowVisible(GetDlgItem(w, kDetails)) != FALSE; }),
                       "native UI result");
                 check(IsWindowVisible(GetDlgItem(w, kReport)) != FALSE,
@@ -584,6 +653,20 @@ int wmain(int argc, wchar_t** argv) {
                       "changing input resets prior output");
                 check(ui.layout_valid(), "compact destination promo fits");
                 check_links(w);
+                if (lang == L"en") {
+                    const auto partial = root / (stem + "-partial.pst");
+                    SetWindowTextW(GetDlgItem(w, kPath), partial.c_str());
+                    click(w, kPrimary);
+                    check(until([&] { return IsWindowVisible(GetDlgItem(w, kReport)) != FALSE; }),
+                          "incomplete result at minimum height");
+                    for (int selected = 0; selected < static_cast<int>(std::size(kCatalogs));
+                         ++selected) {
+                        switch_language(w, selected);
+                        check(ui.layout_valid(), "compact incomplete result layout");
+                        check(!IsWindowVisible(GetDlgItem(w, kResume)),
+                              "published partial result stays final after language change");
+                    }
+                }
                 DestroyWindow(w);
                 pump();
             }

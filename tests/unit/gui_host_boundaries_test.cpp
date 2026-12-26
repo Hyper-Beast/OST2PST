@@ -51,7 +51,24 @@ int wmain(int argc, wchar_t** argv) {
         ProcessHost host;
         HWND window = CreateWindowW(L"STATIC", L"host notifications", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                     nullptr, GetModuleHandleW(nullptr), nullptr);
+        check(window != nullptr, "notification window created");
         uint64_t run = 0;
+        // A launch failure has no progress messages. Once the final snapshot is visible,
+        // the UI must be able to drain this run without a late post leaking into the next.
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            host.start(window, ++run, module + L"\\missing.exe", L"input", L"output", false);
+            const auto started = GetTickCount64();
+            while (!host.snapshot().finished && GetTickCount64() - started < 5000)
+                SwitchToThread();
+            const auto failed = host.snapshot();
+            check(failed.finished && failed.run == run && failed.launch_error != 0,
+                  "missing executable reports a launch error");
+            MSG message{};
+            check(PeekMessageW(&message, window, kWorkerChanged, kWorkerChanged, PM_REMOVE),
+                  "completion notification is queued before the finished snapshot is visible");
+            check(!PeekMessageW(&message, window, kWorkerChanged, kWorkerChanged, PM_REMOVE),
+                  "launch error posted exactly once");
+        }
         for (auto mode : {L"noise", L"oversize", L"truncated", L"duplicate", L"hang"}) {
             host.start(window, ++run, module, mode, L"nonexistent-report", false);
             if (std::wstring(mode) == L"hang") {

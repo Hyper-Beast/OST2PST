@@ -29,11 +29,23 @@ constexpr int kMoreWidth = 88;
 int content_y(int height, int offset) {
     return height < 560 ? 48 + MulDiv(offset, 78, 100) : 56 + offset;
 }
+int promo_height(int height) {
+    return height < 560 ? 78 : 86;
+}
+int promo_top(int height) {
+    return height - 88 - (height < 560 ? 12 : 14) - promo_height(height);
+}
+int elapsed_top(int height) {
+    return std::min(content_y(height, 308), promo_top(height) - 30);
+}
 RECT metric_box(int width, int height, int step, int column) {
     const int col = (width - 128 + 12) / 3;
     const int x = 64 + column * col;
     const int y = step == 3 ? 129 : 210;
-    return {x, content_y(height, y), x + col - 12, content_y(height, y + 87)};
+    const int bottom = content_y(height, y + 87);
+    // Keep the painted cards and their controls above the elapsed-time label.
+    const int shift = step == 2 ? std::max(0, bottom + 4 - elapsed_top(height)) : 0;
+    return {x, content_y(height, y) - shift, x + col - 12, bottom - shift};
 }
 std::wstring link_start(const wchar_t* url) {
     return std::wstring(L"<a href=\"") + url + L"\">";
@@ -73,6 +85,15 @@ void caption(HWND w, const std::wstring& s) {
 }
 bool exists(const std::wstring& path) {
     return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+bool has_workspace(const std::wstring& output) {
+    if (output.empty())
+        return false;
+    // The worker opens a directory without following a reparse point. It still
+    // validates the contents and conversion identity before resuming any work.
+    const auto attributes = GetFileAttributesW((output + L".work").c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 std::wstring absolute(const std::wstring& s) {
     if (s.empty())
@@ -368,9 +389,8 @@ void Wizard::layout() {
     place(heading_, left + heading_inset, y(22), content - heading_inset, 44);
     place(intro_, left, y(82), content, 24);
     const int browse_width = 160;
-    const int promo_height = compact ? 78 : 86;
-    const int promo_y = height - 88 - (compact ? 12 : 14) - promo_height;
-    layout_promo(width, promo_y, promo_height);
+    const int promo_y = promo_top(height);
+    layout_promo(width, promo_y, promo_height(height));
     if (step_ == 0) {
         const int picker_y = y(120);
         const int picker_height = std::min(156, promo_y - picker_y - 48);
@@ -387,12 +407,19 @@ void Wizard::layout() {
         place(note_, left, check_y + 68, content, std::max(1, promo_y - check_y - 70));
     }
     place(location_, left, y(step_ == 1 ? 76 : compact ? 91 : 84), content, 24);
-    if (step_ == 3)
-        place(note_, left, y(241), content, complete ? 28 : compact ? 56 : 72);
-    place(phase_, left, y(97), content, 28);
-    place(progress_, left, y(141), content, 8);
-    place(processed_, left, y(166), content, 24);
-    place(elapsed_, left, std::min(y(308), promo_y - 30), content, 26);
+    if (step_ == 3) {
+        const int note_height = complete ? 28 : compact ? 56 : 72;
+        place(note_, left, std::min(y(241), promo_y - note_height - 4), content, note_height);
+    }
+    if (step_ == 2) {
+        const int stats_y = metric_box(width, height, step_, 0).top;
+        const int processed_y = std::min(y(166), stats_y - 24 - 4);
+        const int progress_y = std::min(y(141), processed_y - 8 - 4);
+        place(phase_, left, std::min(y(97), progress_y - 28 - 4), content, 28);
+        place(progress_, left, progress_y, content, 8);
+        place(processed_, left, processed_y, content, 24);
+        place(elapsed_, left, elapsed_top(height), content, 26);
+    }
     for (int i = 0; i < 3; ++i) {
         const RECT box = metric_box(width, height, step_, i);
         const int x = box.left + 16, cx = box.right - x - 12;
@@ -486,8 +513,11 @@ void Wizard::page(bool focus) {
                       (snapshot_.verdict == Verdict::kComplete ||
                        snapshot_.verdict == Verdict::kIncomplete));
     show(folder_, step_ == 3 && !output_.empty());
+    // Both published verdicts keep a receipt. Resuming one would only replay its report.
     show(resume_,
-         step_ == 3 && snapshot_.verdict != Verdict::kComplete && exists(output_ + L".work"));
+         step_ == 3 &&
+             (snapshot_.verdict == Verdict::kStopped || snapshot_.verdict == Verdict::kFailed) &&
+             has_workspace(output_));
     show(note_, step_ != 2);
     if (step_ < 2) {
         caption(heading_, strings_.get(step_ == 0 ? Text::source_title : Text::destination_title));
@@ -502,13 +532,12 @@ void Wizard::page(bool focus) {
         caption(note_, L"");
         note_key_ = Text::kSize;
     }
-    caption(primary_,
-            strings_.get(step_ < 1    ? Text::next
-                         : step_ == 1 ? (exists(absolute(text(path_)) + L".work") ? Text::resume
-                                                                                  : Text::start)
-                         : step_ == 2 ? (stopping_ ? Text::stopping : Text::stop)
-                                      : Text::another));
-    if (step_ == 1 && exists(output_ + L".work"))
+    const bool recovery = step_ == 1 && has_workspace(absolute(output_));
+    caption(primary_, strings_.get(step_ < 1    ? Text::next
+                                   : step_ == 1 ? (recovery ? Text::resume : Text::start)
+                                   : step_ == 2 ? (stopping_ ? Text::stopping : Text::stop)
+                                                : Text::another));
+    if (recovery)
         set_note(Text::recovery);
     EnableWindow(primary_, !stopping_ && (step_ != 0 || !source_.empty()));
     EnableWindow(close_, !closing_);
@@ -619,15 +648,15 @@ bool Wizard::validate_destination(bool& resume) {
         set_note(Text::invalid_destination);
         return false;
     }
-    resume = exists(output_ + L".work");
+    resume = has_workspace(output_);
     ec.clear();
     if (CompareStringOrdinal(source_.c_str(), -1, output_.c_str(), -1, TRUE) == CSTR_EQUAL ||
         std::filesystem::equivalent(std::filesystem::path(source_), path, ec)) {
         set_note(Text::collision);
         return false;
     }
-    if (!resume && (exists(output_) || exists(output_ + L".report.json") ||
-                    exists(output_ + L".items.jsonl"))) {
+    if (!resume && (exists(output_) || exists(output_ + L".work") ||
+                    exists(output_ + L".report.json") || exists(output_ + L".items.jsonl"))) {
         set_note(Text::collision);
         return false;
     }
@@ -683,8 +712,6 @@ void Wizard::browse() {
                 else
                     caption(path_, path);
                 CoTaskMemFree(path);
-                caption(note_, L"");
-                note_key_ = Text::kSize;
             }
             item->Release();
         }
@@ -876,7 +903,7 @@ void Wizard::command(int id) {
         }
     } else if (id == kClose)
         SendMessageW(window_, WM_CLOSE, 0, 0);
-    else if (id == kResume && step_ == 3 && !running_)
+    else if (id == kResume && step_ == 3 && !running_ && IsWindowVisible(resume_))
         start(true);
     else if (id == kDetails && step_ == 3)
         show_details();
@@ -1140,13 +1167,26 @@ void Wizard::paint() {
 bool Wizard::layout_valid() const {
     RECT client;
     GetClientRect(window_, &client);
+    const auto bounds = [&](HWND child) {
+        RECT r{};
+        GetWindowRect(child, &r);
+        MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&r), 2);
+        return r;
+    };
+    if (step_ == 2) {
+        const RECT box = metric_box(MulDiv(client.right, 96, static_cast<int>(dpi_)),
+                                    MulDiv(client.bottom, 96, static_cast<int>(dpi_)), step_, 0);
+        if (bounds(heading_).bottom > bounds(phase_).top ||
+            bounds(phase_).bottom > bounds(progress_).top ||
+            bounds(progress_).bottom > bounds(processed_).top ||
+            bounds(processed_).bottom > px(box.top) || px(box.bottom) > bounds(elapsed_).top)
+            return false;
+    }
     std::vector<RECT> buttons, promo_controls;
     for (auto child = GetWindow(window_, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         if (!IsWindowVisible(child))
             continue;
-        RECT r;
-        GetWindowRect(child, &r);
-        MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&r), 2);
+        RECT r = bounds(child);
         if (r.left < 0 || r.top < 0 || r.right > client.right || r.bottom > client.bottom ||
             r.right <= r.left || r.bottom <= r.top)
             return false;
@@ -1235,7 +1275,7 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) == kPath && HIWORD(wp) == EN_CHANGE && step_ == 1) {
             caption(note_, L"");
             note_key_ = Text::kSize;
-            const bool recovery = exists(absolute(text(path_)) + L".work");
+            const bool recovery = has_workspace(absolute(text(path_)));
             caption(primary_, strings_.get(recovery ? Text::resume : Text::start));
             if (recovery)
                 set_note(Text::recovery);
