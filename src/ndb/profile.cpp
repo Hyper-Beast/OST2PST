@@ -17,6 +17,17 @@ const char *file_profile_name(FileProfile profile) {
     return profile == FileProfile::kOst ? "OST" : "PST";
 }
 
+Status validate_profile_version(FileProfile profile, uint16_t version) {
+    // [MS-PST] 2.2.2.1 HEADER; libpff PFF notes "Content types" and "Format types":
+    // SM/SO identifies the client. Version 23 uses Unicode pages and 36 uses 4 KiB pages.
+    const bool four_k = profile == FileProfile::kOst;
+    if ((version == 23 && four_k) || (version == 36 && !four_k))
+        return make_error(ErrorKind::kBadField, "HEADER.wVer", kHeaderOffset + kWVerOffset, version,
+                          "format version disagrees with validated " +
+                              std::to_string(page_size(profile)) + "-byte pages");
+    return {};
+}
+
 Result<FileProfile> detect_profile(const util::FileReader &file, uint64_t bbt_root_ib) {
     for (const FileProfile profile : {FileProfile::kOst, FileProfile::kPst}) {
         const uint64_t size = page_size(profile);

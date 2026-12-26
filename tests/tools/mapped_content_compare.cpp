@@ -111,7 +111,10 @@ void values(const std::vector<msg::SubsetValue>& source,
             ++regenerated[kind + ":E07.structural_bits"];
         } else if ((kind == "message" && value.tag == 0x0E080003) ||
                    (attachment && value.tag == 0x0E200003 &&
-                    (!attachment->object_form || attachment->embedded_read))) {
+                    (!attachment->object_form || attachment->embedded_read ||
+                     attachment->object_data_read))) {
+            // The output PC size and its row were checked against the rebuilt
+            // data by verify_attachment_metadata. Source sizes may be stale.
             require(output.readable && output.bytes.size() == 4 && output.declared_bytes > 0,
                     path + " invalid regenerated size");
             ++regenerated[kind + ":" + hex(value.prop_id)];
@@ -137,8 +140,7 @@ void values(const std::vector<msg::SubsetValue>& source,
                         path + " invalid attachment projection " + key);
             }
             ++regenerated[kind + ":" + hex(value.prop_id)];
-        }
-        else if (value.object_named) {
+        } else if (value.object_named) {
             require(output.object_named, path + " object reference " + key);
             // content.cpp rebuilds the referenced subtree and computes its new ulSize
             // (MS-PST 2.3.3.5). Compare the complete content below, not its old storage size.
@@ -216,6 +218,8 @@ void message(const msg::SubsetMessage& a, const msg::SubsetMessage& b, const std
     }
 }
 void valid(const msg::SubsetReport& report) {
+    if (report.block_error)
+        require(false, util::format_error(*report.block_error));
     require(!report.fatal_io && !report.capped && report.unreadable_values == 0 &&
                 report.named_unresolved == 0 && report.messages_without_pc == 0 &&
                 report.recipient_table_failures == 0 && report.attachment_table_failures == 0 &&
@@ -232,10 +236,18 @@ int wmain(int argc, wchar_t** argv) {
     auto target = take(util::FileReader::open_stable(argv[2]));
     ltp::LtpReadOptions options;
     options.scan_blocks = options.build_folders = false;
+    options.strict_block_reads = true;
     auto a = take(ltp::read_ltp(source, options));
     auto b = take(ltp::read_ltp(target, options));
     auto manifest = take(msg::build_mailbox_manifest(a));
-    (void)take(msg::build_mailbox_manifest(b)); // applies the complete-index validation to output
+    {
+        const auto output = take(msg::build_mailbox_manifest(b));
+        require(output.items.size() == manifest.items.size(), "top-level item population");
+        // The M6 writer adds its own four normal folders to the imported hierarchy.
+        constexpr size_t scaffold_folders = 4;
+        require(output.folders.size() == manifest.folders.size() + scaffold_folders,
+                "normal folder population");
+    }
     ndb::BlockReadCounters ac, bc;
     ndb::FailureLog af(20), bf(20);
     ltp::FileBlockSource ab(source, a.profile, a.bbt_index, ac, af);

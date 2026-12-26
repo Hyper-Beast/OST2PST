@@ -26,6 +26,23 @@ def crc(data):
 
 with tempfile.TemporaryDirectory() as folder:
     path = pathlib.Path(folder) / "private-name.pst"
+    subprocess.run([sys.argv[2], path, "--complete", "1"], check=True, stdout=subprocess.DEVNULL)
+    original = path.read_bytes()
+    for row, text in (("200024", "Synthetic GUI item"), ("8082", "M7 synthetic corpus")):
+        # Each value appears in both a PC and the corresponding parent table.
+        marker = text.encode("utf-16le")
+        assert original.count(marker) == 2
+        for position in (None, original.index(marker), original.rindex(marker)):
+            data = bytearray(original)
+            if position is not None:
+                data[position] ^= 1
+            path.write_bytes(data)
+            result = subprocess.run([sys.argv[1], path, row], capture_output=True,
+                                    text=True, timeout=10)
+            assert result.returncode == (0 if position is None else 3), result
+            assert ("Check incomplete" in result.stdout) == (position is not None)
+            assert path.read_bytes() == data
+
     subprocess.run([sys.argv[2], path, "--metadata", "8"], check=True, stdout=subprocess.DEVNULL)
     baseline = check("2000E4")
     assert "row=25 index=0" in baseline and "differences=0" in baseline, baseline

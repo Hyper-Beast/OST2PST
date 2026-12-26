@@ -4,33 +4,8 @@ import struct
 import subprocess
 import sys
 import tempfile
-import zlib
 
-
-def crc(data):
-    return zlib.crc32(data, 0xffffffff) ^ 0xffffffff
-
-
-def mutate(data, start, size, checksum, position, delta):
-    assert start <= position < start + size
-    assert struct.unpack_from("<I", data, checksum)[0] == crc(data[start:start + size])
-    result = bytearray(data)
-    result[position] ^= delta
-    struct.pack_into("<I", result, checksum, crc(result[start:start + size]))
-    return result
-
-
-def leaf_blocks(data):
-    # MS-PST 2.2.2.7.7.3, Unicode BBT leaf pages.
-    blocks = []
-    for page in range(0, len(data), 512):
-        if data[page + 496:page + 498] != b"\x80\x80" or data[page + 491]:
-            continue
-        for i in range(data[page + 488]):
-            slot = page + 24 * i
-            bid, ib, cb, refs = struct.unpack_from("<QQHH", data, slot)
-            blocks.append((page, slot, ib, cb))
-    return blocks
+from pst_fixture_tools import change_block_field, leaf_blocks, mutate
 
 
 def cases(data):
@@ -82,6 +57,53 @@ with tempfile.TemporaryDirectory() as folder:
     output = path.with_name("converted.pst")
     subprocess.run([sys.argv[1], path, output], check=True)
     subprocess.run([sys.argv[1], "--verify", output], check=True)
+
+    # Outlook 16.0.20625.20254 stores OLE data in a method-6 subnode of type
+    # 0x09. The writer allocates local index 1 (MS-PST 2.2.2.1 and 2.3.3.5).
+    subprocess.run([sys.argv[2], path, "--ole-attachment", "3"], check=True)
+    ole_data = path.read_bytes()
+    for flags, name in (([], "ole"), (["--outlook-compatibility"], "ole-compatible")):
+        converted = path.with_name(name + ".pst")
+        subprocess.run([sys.argv[1], *flags, path, converted], check=True)
+        subprocess.run([sys.argv[1], "--verify", converted], check=True)
+        rebuilt = converted.read_bytes()
+        for length in (12000, 0, 57):
+            # Three Integer32 values and a 26-byte Unicode filename.
+            if struct.pack("<HHI", 0x0E20, 3, length + 38) not in rebuilt:
+                raise AssertionError(("OLE attachment size", name, length))
+            if struct.pack("<II", 0x29, length) not in rebuilt:
+                raise AssertionError(("OLE storage reference", name, length))
+    marker = struct.pack("<II", 0x29, 12000)
+    # A correctly typed but nonexistent local NID is just as unusable as the
+    # generic LTP reference emitted by older writers. Keep the block CRC valid.
+    faults = [
+        (marker, 0, 0x29 ^ 0x3F, "attachment.ole_nid"),
+        (marker, 0, 0x20, "attachment.ole_nid"),
+        (marker, 4, 1, "PtypObject.ulSize"),
+        (struct.pack("<II", 0x29, 57), 4, 1, "PtypObject.ulSize"),
+        (struct.pack("<HHI", 0x0E20, 3, 12038), 4, 1, "attachment.row_metadata"),
+    ]
+    missed = []
+    for signature, offset, delta, field in faults:
+        changed = change_block_field(ole_data, signature, offset, delta)
+        path.write_bytes(changed)
+        result = subprocess.run([sys.argv[1], "--verify", path], capture_output=True)
+        if result.returncode != 3 or field.encode() not in result.stdout:
+            missed.append((field, result.returncode))
+        if path.read_bytes() != changed:
+            raise AssertionError("Verification changed the test file")
+    if missed:
+        raise AssertionError(("missed OLE faults", missed))
+    # A stale method in the PC must not bypass checks by making the attachment
+    # look like an embedded message while its row still says OLE.
+    method = struct.pack("<HHI", 0x3705, 3, 6)
+    position = ole_data.index(method) + 4
+    _, _, ib, cb = next(b for b in leaf_blocks(ole_data) if b[2] <= position < b[2] + b[3])
+    checksum = ((ib + cb + 16 + 63) // 64) * 64 - 12
+    path.write_bytes(mutate(ole_data, ib, cb, checksum, position, 6 ^ 5))
+    result = subprocess.run([sys.argv[1], "--verify", path], capture_output=True)
+    if result.returncode != 3 or b"attachment.row_metadata" not in result.stdout:
+        raise AssertionError(("attachment method mismatch", result))
 
     # SCANPST 16.0.20625.20206 restored the missing container class in the parent
     # row and counted each embedded message once, excluding its 8-byte descriptor.

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "ost2pst/util/file_reader.h"
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -11,13 +12,7 @@ namespace {
 using ost2pst::util::ErrorKind;
 using ost2pst::util::FileReader;
 
-std::filesystem::path temp_path(const char *name) {
-    std::filesystem::path path = std::filesystem::temp_directory_path();
-    path /= name;
-    std::error_code ignored;
-    std::filesystem::remove(path, ignored);
-    return path;
-}
+using ost2pst::test::temp_path;
 
 void check_size_and_reads() {
     const std::filesystem::path path = temp_path("ost2pst_file_reader_test.bin");

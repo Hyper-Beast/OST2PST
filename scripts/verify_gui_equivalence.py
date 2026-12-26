@@ -1,4 +1,4 @@
-"""Optional private-sample gate: never part of the synthetic/default test suite."""
+"""Compare default and event runs to a frozen source and an accepted PST."""
 import argparse
 import hashlib
 import json
@@ -6,6 +6,10 @@ from pathlib import Path
 import re
 import subprocess
 import time
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
 
 def digest(path):
     h=hashlib.sha256()
@@ -24,8 +28,8 @@ def main():
     a.output.mkdir(parents=True)
     evidence={'worker_sha256':digest(a.worker),'source_bytes':a.source.stat().st_size,
               'authority_bytes':a.authority.stat().st_size,'runs':{}}
-    assert digest(a.source) == a.source_sha256,'Frozen source hash mismatch'
-    assert digest(a.authority) == a.authority_sha256,'Accepted authority hash mismatch'
+    require(digest(a.source) == a.source_sha256, 'Frozen source hash mismatch')
+    require(digest(a.authority) == a.authority_sha256, 'Accepted authority hash mismatch')
     evidence['source_sha256']=a.source_sha256
     evidence['authority_sha256']=a.authority_sha256
     for mode in ('default','events'):
@@ -35,15 +39,22 @@ def main():
         with (a.output/(mode+'.stdout')).open('wb') as out,(a.output/(mode+'.stderr')).open('wb') as err:
             result=subprocess.run(args,stdout=out,stderr=err,timeout=1200)
         seconds=time.perf_counter()-started
-        assert result.returncode == 0,(mode,result.returncode)
+        require(result.returncode == 0, f'{mode} worker exited with {result.returncode}')
         report=json.loads(Path(str(destination)+'.report.json').read_text(encoding='utf-8'))
         actual=digest(destination)
-        assert actual == a.authority_sha256,(mode,'PST differs from accepted writer authority',actual)
+        require(actual == a.authority_sha256, f'{mode} PST differs from accepted writer authority')
+        require(report['status'] == 'complete' and report['exit_code'] == 0 and
+                report['internal_verification'] == 'passed' and
+                report['source_sha256'] == a.source_sha256 and
+                report['source_size'] == evidence['source_bytes'] and
+                report['pst_bytes'] == evidence['authority_bytes'],
+                f'{mode} report disagrees with conversion or file identity')
         if mode == 'events':
             rows=[json.loads(line) for line in (a.output/(mode+'.stdout')).read_text(encoding='utf-8').splitlines()]
-            assert rows[0]['event'] == 'start' and rows[-1]['event'] == 'result'
-            assert len([r for r in rows if r['event'] == 'result']) == 1
-            assert rows[-1]['status'] == 'complete' and rows[-1]['exit_code'] == 0 and rows[-1]['report'] == report
+            require(rows and rows[0]['event'] == 'start' and rows[-1]['event'] == 'result' and
+                    all(r['event'] == 'progress' for r in rows[1:-1]), 'Invalid event sequence')
+            require(rows[-1]['status'] == 'complete' and rows[-1]['exit_code'] == 0 and
+                    rows[-1]['report'] == report, 'Terminal event disagrees with published report')
         diagnostics=(a.output/(mode+'.stderr')).read_text(encoding='utf-8')
         peak=re.findall(r'peak_working_set=(\d+)',diagnostics)
         evidence['runs'][mode]={'args':args,'exit_code':result.returncode,'wall_seconds':seconds,'peak_working_set':int(peak[-1]) if peak else None,'pst_bytes':destination.stat().st_size,'pst_sha256':actual,'report':report}
@@ -53,9 +64,11 @@ def main():
     for r in reports:
         r.pop('run_id')
         r.pop('performance', None)  # Per-invocation measurements are intentionally variable.
-    assert reports[0] == reports[1],'Aggregate count/coverage mismatch'
-    assert digest(Path(str(a.output/'default.pst')+'.items.jsonl')) == digest(Path(str(a.output/'events.pst')+'.items.jsonl')),'Item outcome mismatch'
-    assert digest(a.source) == a.source_sha256 and digest(a.authority) == a.authority_sha256
+    require(reports[0] == reports[1], 'Aggregate count/coverage mismatch')
+    require(digest(a.output/'default.pst.items.jsonl') == digest(a.output/'events.pst.items.jsonl'),
+            'Item outcome mismatch')
+    require(digest(a.source) == a.source_sha256 and digest(a.authority) == a.authority_sha256,
+            'Source or accepted authority changed during verification')
     evidence['status']='PASS'
     (a.output/'evidence.json').write_text(json.dumps(evidence,indent=2)+'\n',encoding='utf-8')
     print('Frozen-source default/event/accepted-writer equivalence PASS')

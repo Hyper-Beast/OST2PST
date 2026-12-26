@@ -21,6 +21,7 @@
 #include "ost2pst/writer/empty_pst.h"
 #include "ost2pst/writer/staged_plan.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -563,7 +564,7 @@ void check_large_item_workspace(bool heap_heavy) {
     TEST_OK(image, "workspace fixture image");
     if (!image.ok())
         return;
-    const auto path = std::filesystem::temp_directory_path() / "ost2pst_item_workspace_test.pst";
+    const auto path = ost2pst::test::temp_path("ost2pst_item_workspace_test.pst");
     {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
         output.write(reinterpret_cast<const char*>(image.value().bytes.data()),
@@ -792,7 +793,7 @@ void check_plans() {
     TEST_OK(image, "assemble independently relocated content plans");
     if (!image.ok())
         return;
-    const auto path = std::filesystem::temp_directory_path() / "ost2pst_writer_item_plan_test.pst";
+    const auto path = ost2pst::test::temp_path("ost2pst_writer_item_plan_test.pst");
     {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
         output.write(reinterpret_cast<const char*>(image.value().bytes.data()),

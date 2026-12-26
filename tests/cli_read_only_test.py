@@ -85,6 +85,64 @@ class CliContract(unittest.TestCase):
         self.assertIn(str(destination), run.stdout.decode('utf-8'))
         self.assertEqual(self.snapshot(), before)
 
+    def test_unicode_writer_diagnostics_preserve_paths_and_reason(self):
+        target = self.root / '邮件📨.pst'
+        made = subprocess.run([OST2PST, '--empty', target], capture_output=True, timeout=10)
+        self.assertEqual(made.returncode, 0)
+        self.assertIn(f'wrote {target}', made.stdout.decode('utf-8'))
+        before = self.snapshot()
+        blocked = subprocess.run([OST2PST, '--empty', target], capture_output=True, timeout=10)
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn(f'{target} already exists', blocked.stderr.decode('utf-8'))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_empty_arguments_do_not_shift_output_or_overwrite(self):
+        target = self.root / 'protected.pst'
+        for options in (['--empty', '--force', '', target],
+                        ['--empty', '--force', target, ''],
+                        ['--folder', '0x8022', '--force', self.source, '', target],
+                        ['--verify', self.source, '']):
+            with self.subTest(options=options):
+                target.write_bytes(b'KEEP')
+                before = self.snapshot()
+                self.expect(self.run_cli(*options), 1)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_reader_rejects_ambiguous_actions_and_unused_options(self):
+        for options in (['--probe', '--subset', '0x8022'],
+                        ['--subtree', '0x8022', '--inventory'],
+                        ['--subset', '0x8022', '--subtree', '0x8022'],
+                        ['--subset', '0x8022', '--subset', '0x8022'],
+                        ['--ltp', '--nid', '0'], ['--probe', '--nid', '0x8022'],
+                        ['--ltp', '--nid', '0x8022', '--nid', '0x8022'],
+                        ['--ndb', '--no-payloads'], ['--probe', '--no-verify-blocks'],
+                        ['--ltp', '--max-messages', '5'], ['--ndb', '--max-block-verify', '4'],
+                        ['--inventory', '--no-amap'], ['--probe', '--no-samples'],
+                        ['--subtree', '0x8022', '--max-embedded-depth', '2']):
+            with self.subTest(options=options):
+                self.expect(self.run_cli(*options, self.source, reader=True), 1, 'ostinfo -')
+
+    @unittest.skipUnless(BUILDER, 'requires the synthetic content builder')
+    def test_folder_selection_requires_a_folder_and_accepts_padded_decimal(self):
+        subprocess.run([BUILDER, self.source, '--complete', '3'], check=True,
+                       capture_output=True, timeout=10)
+        target = self.root / 'folder.pst'
+        before = self.snapshot()
+        self.expect(self.run_cli('--subset', '0x200024', self.source, reader=True),
+                    1, 'no normal folder')
+        self.expect(self.run_cli('--folder', '0x200024', self.source, target),
+                    1, 'no normal folder')
+        for command in (['--ltp', '--nid'], ['--subset'], ['--subtree']):
+            with self.subTest(command=command):
+                self.expect(self.run_cli(*command, '0xff82', self.source, reader=True),
+                            1, '0xFF82')
+        self.assertEqual(self.snapshot(), before)
+        padded = f'{0x8082:08d}'
+        self.expect(self.run_cli('--max-messages', '3', self.source, '--subset', padded,
+                                 reader=True), 0, '3 messages read')
+        self.expect(self.run_cli('--folder', padded, self.source, target), 0, '3 written')
+        self.expect(self.run_cli('--ltp', self.source, '--nid', '0X8082', reader=True), 0)
+
     def test_platform_refusal_names_actual_field_and_byte(self):
         for offset, field in ((14, 'bPlatformCreate'), (15, 'bPlatformAccess')):
             data = bytearray(self.original)
@@ -150,6 +208,89 @@ class CliContract(unittest.TestCase):
                                     'DRY-RUN RESULT: planned' if mode == '--dry-run' else 'VERIFY RESULT: clean')
                     else:
                         self.expect(self.run_cli(mode, self.source), 3, 'HEADER.wVer', '512-byte pages')
+        protected = self.root / 'protected.pst'
+        protected.write_bytes(b'KEEP')
+        before = self.snapshot()
+        for mode in ('--ndb', '--ltp', '--inventory'):
+            with self.subTest(reader=mode):
+                self.expect(self.run_cli(mode, self.source, reader=True),
+                            3, 'HEADER.wVer', '512-byte pages')
+        for options in (['--folder', '0x8082', '--force', self.source, protected],
+                        [self.source, self.root / 'wrong-version.pst']):
+            with self.subTest(options=options):
+                self.expect(self.run_cli(*options), 3, 'HEADER.wVer', '512-byte pages')
+        self.assertEqual(self.snapshot(), before)
+
+    @unittest.skipUnless(BUILDER, 'requires the synthetic content builder')
+    def test_folder_corruption_is_an_input_failure_even_after_item_staging(self):
+        subprocess.run([BUILDER, self.source, '--complete', '3'],
+                       check=True, capture_output=True, timeout=10)
+        data = bytearray(self.source.read_bytes())
+        # The folder PC follows the hierarchy copy of the display name in this fixture.
+        data[data.rindex('M7 synthetic corpus'.encode('utf-16-le'))] ^= 1
+        self.source.write_bytes(data)
+        target = self.root / 'unpublished.pst'
+        for flags in ([], ['--resume']):
+            with self.subTest(flags=flags):
+                result = subprocess.run([OST2PST, '--events-json', *flags, self.source, target],
+                                        cwd=self.root, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                events = [json.loads(line) for line in result.stdout.splitlines() if line]
+                self.assertEqual(events[-1]['status'], 'failed')
+                self.assertEqual(events[-1]['exit_code'], 3)
+                error = events[-2]
+                self.assertEqual(error['event'], 'error')
+                self.assertEqual(error['scope'], 'input')
+                self.assertEqual(error['field'], 'BLOCKTRAILER.dwCRC')
+                self.assertGreater(error['offset'], 0)
+                self.assertFalse(target.exists())
+                self.assertFalse(Path(str(target) + '.report.json').exists())
+                self.assertEqual(self.source.read_bytes(), data)
+
+    @unittest.skipUnless(BUILDER, 'requires the synthetic content builder')
+    def test_corrupt_blocks_cannot_be_reported_as_clean_or_republished(self):
+        # Preserve all field lengths and references. Only the physical block check can
+        # distinguish this content from valid mail. The other two messages are intact.
+        made = subprocess.run([BUILDER, self.source, '--complete', '3'],
+                              check=True, capture_output=True, timeout=10)
+        blocks = json.loads(made.stdout)['blocks']
+        original = self.source.read_bytes()
+        protected = self.root / 'protected.pst'
+        protected.write_bytes(b'KEEP')
+        for name, marker in (('subject', 'Synthetic GUI item'.encode('utf-16-le')),
+                             ('body', b'A\x00' * 64), ('attachment', b'Z' * 64)):
+            data = bytearray(original)
+            at = next(b['ib'] for b in blocks if marker in data[b['ib']:b['ib'] + b['cb']])
+            data[data.index(marker, at)] ^= 1
+            self.source.write_bytes(data)
+            before = self.snapshot()
+            with self.subTest(damage=name, reader='inventory'):
+                self.expect(self.run_cli('--inventory', '--no-scan-blocks', self.source,
+                                         reader=True), 3, 'BLOCKTRAILER.dwCRC')
+            for mode, nid in (('--subset', '0x8082'), ('--subtree', '0x200024')):
+                with self.subTest(damage=name, reader=mode):
+                    self.expect(self.run_cli(mode, nid, self.source, reader=True),
+                                3, 'BLOCKTRAILER.dwCRC', 'RESULT: findings present')
+                    self.expect(self.run_cli(mode, nid, '--max-failures', '0', self.source,
+                                             reader=True), 3, 'RESULT: findings present')
+            with self.subTest(damage=name, mode='folder'):
+                self.expect(self.run_cli('--folder', '0x8082', '--force', self.source, protected),
+                            3, 'BLOCKTRAILER.dwCRC')
+                self.assertEqual(self.snapshot(), before)
+            with self.subTest(damage=name, mode='full'):
+                output = self.root / (name + '.pst')
+                self.expect(self.run_cli(self.source, output), 3, 'CONVERSION RESULT: incomplete')
+                summary = json.loads(Path(str(output) + '.report.json').read_bytes())
+                self.assertEqual(summary['converted_normal'], 2)
+                self.assertEqual(summary['skipped_corrupt'], 1)
+                outcomes = [json.loads(line) for line in
+                            Path(str(output) + '.items.jsonl').read_bytes().splitlines()]
+                bad = next(x for x in outcomes if x.get('source_nid') == 0x200024)
+                self.assertEqual(bad['status'], 'skipped-corrupt')
+                self.assertIn('BLOCKTRAILER.dwCRC', str(bad['diagnostics']))
+                self.expect(self.run_cli('--verify', output), 0, 'VERIFY RESULT: clean')
+                self.expect(self.run_cli('--resume', self.source, output), 3, 'recovered=3')
+                self.assertEqual(self.source.read_bytes(), data)
 
     def test_dense_index_above_old_256_mib_budget(self):
         if BUILDER is None:
@@ -216,6 +357,10 @@ class CliContract(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.expect(self.run_cli(mode, '0x8082', self.source, reader=True),
                             3, 'mailbox.index', 'RESULT: findings present')
+        for command in (['--ltp', '--nid'], ['--subtree']):
+            with self.subTest(command=command):
+                self.expect(self.run_cli(*command, '0x200044', self.source, reader=True),
+                            3, 'RESULT: findings present')
         self.assertEqual(self.snapshot(), before)
 
     def test_full_manifest_failure_is_input_error_without_staging(self):

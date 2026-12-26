@@ -96,6 +96,8 @@ struct LtpReadOptions {
     bool allow_permuted_pst = false; // workspace reader; requires SM and validated 512-byte pages
     std::function<bool()> cancel;
     bool bounded_mailbox_counts = false;
+    // A diagnostic scan can retain damaged blocks for inspection. Conversion must reject them.
+    bool strict_block_reads = false;
 };
 
 // Why the reader stopped short of a readable structure. The three classes say different things and

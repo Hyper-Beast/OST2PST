@@ -34,9 +34,11 @@ int wmain(int argc, wchar_t** argv) {
     const bool long_folder = argc == 4 && std::wstring(argv[2]) == L"--long-folder";
     const bool metadata = long_folder || (argc == 4 && std::wstring(argv[2]) == L"--metadata");
     const bool conversation = argc == 4 && std::wstring(argv[2]) == L"--conversation";
+    const bool ole = argc == 4 && std::wstring(argv[2]) == L"--ole-attachment";
     const bool attachment_metadata = argc == 4 && std::wstring(argv[2]) == L"--attachment-metadata";
-    const bool complete = argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt ||
-                                        varied || duplicate || metadata || conversation || attachment_metadata);
+    const bool complete =
+        argc == 4 && (std::wstring(argv[2]) == L"--complete" || corrupt || varied || duplicate ||
+                      metadata || conversation || attachment_metadata || ole);
     if (argc == 4 && !complete)
         return 1;
     const int count = complete ? _wtoi(argv[3]) : 1;
@@ -107,6 +109,19 @@ int wmain(int argc, wchar_t** argv) {
             recipients.rows = {{1, {{0x3001001f, text(u"Example")},
                                     {0x0fff0102, std::vector<uint8_t>(24, i == 2 ? 2 : 1)},
                                     {0x0c150003, {1, 0, 0, 0}}}}};
+        }
+        if (ole) {
+            // Exercise storage and row projection with opaque synthetic bytes. No OLE server
+            // or application is needed to read or write a method-6 PtypObject.
+            auto& part = folder.messages.back().attachment_objects.front();
+            part.has_payload = false;
+            part.has_object_payload = true;
+            part.properties[0].value[0] = 6;
+            part.properties.push_back({0x0E20, 3, {1, 0, 0, 0}});
+            if (i == 1)
+                part.payload.clear();
+            if (i == 2)
+                part.payload.resize(57);
         }
         if (attachment_metadata) {
             auto& item = folder.messages.back();

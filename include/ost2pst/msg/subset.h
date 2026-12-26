@@ -201,6 +201,8 @@ struct SubsetReport {
     std::optional<util::DataError> fatal_io;
     std::optional<util::DataError> workspace_error;
     bool unsupported_values = false;
+    // Retain the first failed source read independently of any capped display log.
+    std::optional<util::DataError> block_error;
 };
 
 // Reads one folder's content through the ltp seams. The NID map answers which Message objects name

@@ -31,6 +31,7 @@
 #include "ost2pst/writer/content.h"
 #include "ost2pst/writer/empty_pst.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -1077,15 +1078,7 @@ void check_embedded_message(const FileReader &file, const writer::StoreOutcome &
     TEST_CHECK_MSG(outcome.report.embedded_bytes > 0u, "the writer counted the blocks under the attached Message");
 }
 
-std::filesystem::path temp_path(const char *name) {
-    std::filesystem::path path = std::filesystem::temp_directory_path();
-    path /= name;
-    std::error_code ignored;
-    if (!ost2pst::test::keep_candidate()) {
-        std::filesystem::remove(path, ignored);
-    }
-    return path;
-}
+using ost2pst::test::temp_path;
 
 void check_named_property_capacity() {
     // [MS-PST] 2.4.2.2: 0x8000 through 0x8FFF includes 4096 identities.

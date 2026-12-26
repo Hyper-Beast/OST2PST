@@ -5,6 +5,7 @@
 #include <array>
 #include <optional>
 
+#include "ost2pst/ltp/data_tree.h"
 #include "ost2pst/ltp/hn_block.h"
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/ltp/node_value.h"
@@ -13,6 +14,7 @@
 #include "ost2pst/ltp/tc.h"
 #include "ost2pst/ndb/probe.h"
 #include "ost2pst/util/sha256.h"
+#include "ost2pst/writer/nid.h"
 
 namespace ost2pst::msg {
 namespace {
@@ -267,8 +269,49 @@ struct Reader {
         return {};
     }
 
-    // [MS-PST] 2.4.6.1.3. The RowIndex names attachment subnodes local to
-    // this message. Read only the selected metadata, never the payload.
+    // [MS-PST] 2.3.3.5. The heap holds the eight-byte descriptor. Resolve its
+    // NID in this attachment and count the storage bytes without retaining them.
+    Status check_ole(const NodeRef& object, NodeHeap& pc, const PcRecord& prop, bool generated) {
+        if (!prop.value_in_heap)
+            return make_error(ErrorKind::kBadField, "PtypObject.reference", prop.offset,
+                              prop.value_hnid);
+        auto descriptor = pc.source->heap(prop.value_hnid);
+        if (!descriptor.ok())
+            return descriptor.error();
+        const auto reference = descriptor.value();
+        const auto offset = reference.base();
+        if (reference.size() != 8)
+            return make_error(ErrorKind::kBadField, "PtypObject.reference_size", offset,
+                              reference.size());
+        const auto nid = reference.u32(0).value();
+        const auto declared = reference.u32(4).value();
+        if (!nid || nid_type(nid) == kNidTypeLtp ||
+            (generated && nid_type(nid) != writer::kOleStorageNidType))
+            return make_error(ErrorKind::kBadField, "attachment.ole_nid", offset, nid,
+                              "incompatible OLE storage subnode type");
+        SubnodeStats storage_stats;
+        auto storage = find_subnode(object.bid_sub, nid, blocks, storage_stats, failures);
+        if (!storage.ok()) {
+            if (!object.bid_sub || storage_stats.not_found)
+                return make_error(ErrorKind::kBadField, "attachment.ole_nid", offset, nid,
+                                  "OLE storage subnode not found");
+            return storage.error();
+        }
+        uint64_t actual = 0;
+        if (const auto bid = storage.value().bid_data) {
+            auto size = stream_data_tree(blocks, bid, pc.profile, trees, failures,
+                                         [](ByteView) { return Status{}; });
+            if (!size.ok())
+                return size.error();
+            actual = size.value();
+        }
+        if (actual != declared)
+            return make_error(ErrorKind::kBadField, "PtypObject.ulSize", offset + 4, declared,
+                              "measured=" + std::to_string(actual));
+        return {};
+    }
+
+    // [MS-PST] 2.4.6.1.3. The RowIndex names attachment subnodes local to this message.
     Status check_attachments(const NodeRef& parent, const std::vector<SubnodeRef>& children,
                              bool generated) {
         NodeRef table_ref;
@@ -342,11 +385,23 @@ struct Reader {
                     pc.header, pc.profile, *pc.source,
                     [&](const PcRecord& p) { return props.emplace(p.prop_id, p).second; }, pc_stats,
                     failures,
-                    [](uint16_t key) { return key == 0x3704 || key == 0x3707 || key == 0x370E; });
+                    [](uint16_t key) {
+                        return key == 0x0E20 || key == 0x3701 || key == 0x3704 || key == 0x3705 ||
+                               key == 0x3707 || key == 0x370E;
+                    });
                 if (!status.ok())
                     return status;
                 if (pc_stats.skipped_records || pc_stats.stopped_early || pc_stats.trailing_bytes)
                     return bad(row.value().base());
+                const auto data = props.find(0x3701);
+                const auto method = props.find(0x3705);
+                if (data != props.end() && data->second.prop_type == 0x000D &&
+                    method != props.end() && method->second.prop_type == 0x0003 &&
+                    method->second.value_hnid == 6) {
+                    status = check_ole(object->second, pc, data->second, generated);
+                    if (!status.ok())
+                        return status;
+                }
                 bool row_id = false;
                 for (const auto& col : table.columns) {
                     if (col.tag == 0x67F20003) {
@@ -354,6 +409,23 @@ struct Reader {
                         row_id = cell.ok() && cell.value().exists &&
                                  cell.value().value.size() == 4 &&
                                  cell.value().value.u32(0).value() == id;
+                    }
+                    // [MS-PST] 2.4.6.1-2. Compare the two projections of each
+                    // Integer32 directly. Neither value is a heap reference.
+                    if (col.tag == 0x0E200003 || col.tag == 0x37050003) {
+                        auto prop = props.find(static_cast<uint16_t>(col.tag >> 16));
+                        auto cell = tc_column_cell(table, col, row.value());
+                        if (!cell.ok())
+                            return cell.error();
+                        if (cell.value().exists != (prop != props.end()) ||
+                            (cell.value().exists &&
+                             (prop->second.prop_type != 0x0003 || cell.value().value.size() != 4 ||
+                              cell.value().value.u32(0).value() != prop->second.value_hnid)))
+                            return make_error(ErrorKind::kBadField, "attachment.row_metadata",
+                                              row.value().base() + col.ib_data, parent.nid,
+                                              "attachment=" + std::to_string(id) +
+                                                  " property=" + std::to_string(col.tag >> 16));
+                        continue;
                     }
                     if (col.tag != 0x3704001F && col.tag != 0x3707001F && col.tag != 0x370E001F)
                         continue;
@@ -726,9 +798,14 @@ Status verify_attachment_metadata(const SubsetMessage& message) {
                                   "attachment=" + std::to_string(part.row_id) +
                                       " property=" + std::to_string(cell.prop_id));
         }
-        uint64_t bytes = part.embedded_read ? part.object_ul_size : 0;
+        if (part.object_data_read && ltp::nid_type(part.object_nid) != writer::kOleStorageNidType)
+            return make_error(ErrorKind::kBadField, "attachment.ole_nid", 0, part.object_nid);
+        if (part.object_data_read && part.object_ul_size != part.payload_bytes)
+            return make_error(ErrorKind::kBadField, "PtypObject.ulSize", 0, part.object_ul_size);
+        const bool has_object = part.embedded_read || part.object_data_read;
+        uint64_t bytes = has_object ? part.object_ul_size : 0;
         for (const auto& value : part.values) {
-            if (part.embedded_read && value.prop_id == 0x3701)
+            if (has_object && value.prop_id == 0x3701)
                 continue;
             const auto size = ltp::prop_type_is_inline(value.prop_type)
                                   ? ltp::prop_type_info(value.prop_type).fixed_size
@@ -753,7 +830,7 @@ Status verify_attachment_metadata(const SubsetMessage& message) {
             if (!checked.ok())
                 return checked;
         }
-        if ((!part.object_form || part.embedded_read) && bytes != part.declared_bytes)
+        if ((!part.object_form || has_object) && bytes != part.declared_bytes)
             return make_error(ErrorKind::kBadField, "attachment.size", 0, message.nid,
                               "attachment=" + std::to_string(part.row_id) +
                                   " measured=" + std::to_string(bytes));

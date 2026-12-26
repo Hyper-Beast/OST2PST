@@ -599,6 +599,17 @@ void test_attachment_samples_are_named() {
     InventoryOptions no_samples;
     no_samples.collect_samples = false;
     TEST_EQ(run(no_samples).attachments.samples.size(), 0, "and they are optional");
+    const auto unicode = run_with([](Fixture& fixture) {
+        fixture.blocks.add(13, pc_block({{0x0E20, 0x0003, 707},
+                                         {0x3704, 0x001F, 0x60},
+                                         {0x3705, 0x0003, 1},
+                                         {0x370B, 0x0003, 0}},
+                                        u"\U0001F4E8.pdf"));
+    });
+    bool found_unicode = false;
+    for (const auto& sample : unicode.attachments.samples)
+        found_unicode |= sample.find("\xf0\x9f\x93\xa8.pdf") != std::string::npos;
+    TEST_CHECK(found_unicode);
 }
 
 // C2: "the source has no body" and "this reader could not get the body" are different findings, and a

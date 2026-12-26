@@ -82,6 +82,7 @@ struct SubtreeDumpOptions {
     uint64_t max_depth = 2;   // subnode levels below the dumped node
     uint64_t max_pc_records = 400;
     uint64_t max_row_ids = 8;
+    size_t max_failures = 20;
 };
 
 struct SubtreeDump {

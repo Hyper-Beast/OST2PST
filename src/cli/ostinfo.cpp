@@ -1,7 +1,6 @@
 // ostinfo: the read-only format tool. It never writes a file; it measures a real OST/PST against
 // [MS-PST] and prints aggregated counters, never byte dumps. --probe is the M0 format probe,
 // --ndb is the M1 NDB read (BBT index, NBT enumeration, block verification).
-#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +39,9 @@
 
 namespace {
 
+using ost2pst::cli::parse_count;
+using ost2pst::cli::parse_nid;
+using ost2pst::cli::to_utf8;
 using ost2pst::ltp::DataTreeCounters;
 using ost2pst::ltp::FolderWalkStats;
 using ost2pst::ltp::LtpFolder;
@@ -84,45 +86,14 @@ enum ParseResult {
     kParseError,
 };
 
-enum Action {
-    kActionProbe,
-    kActionNdb,
-    kActionLtp,
-    kActionInventory,
-    kActionSubtree,
-    kActionSubset,
+enum Action : unsigned {
+    kActionProbe = 1 << 0,
+    kActionNdb = 1 << 1,
+    kActionLtp = 1 << 2,
+    kActionInventory = 1 << 3,
+    kActionSubtree = 1 << 4,
+    kActionSubset = 1 << 5,
 };
-
-std::string to_utf8(const std::wstring& wide) {
-    return ost2pst::cli::to_utf8(wide);
-}
-
-// An NID is written as hex in every [MS-PST] table, so --nid accepts either base.
-bool parse_id(const std::wstring& text, uint64_t& destination) {
-    if (text.empty() || text.front() < L'0' || text.front() > L'9')
-        return false;
-    errno = 0;
-    wchar_t* end = nullptr;
-    const unsigned long long value = wcstoull(text.c_str(), &end, 0);
-    if (errno != 0 || end == text.c_str() || *end != L'\0') {
-        return false;
-    }
-    destination = value;
-    return true;
-}
-
-bool parse_count(const std::wstring& text, uint64_t& destination) {
-    if (text.empty() || text.front() < L'0' || text.front() > L'9')
-        return false;
-    errno = 0;
-    wchar_t* end = nullptr;
-    const unsigned long long value = wcstoull(text.c_str(), &end, 10);
-    if (errno != 0 || end == text.c_str() || *end != L'\0') {
-        return false;
-    }
-    destination = value;
-    return true;
-}
 
 void print_usage() {
     printf("ostinfo - read-only [MS-PST] reader\n");
@@ -136,7 +107,8 @@ void print_usage() {
            "FAI,\n");
     printf("                           folders, and what the source does not contain (M3)\n");
     printf("\n");
-    printf("  Options may appear before or after the file.\n");
+    printf("  Choose one action. Options may appear before or after the file.\n");
+    printf("  NIDs accept decimal or 0x-prefixed hexadecimal.\n");
     printf("  --probe <path>           run the format probe\n");
     printf("  --ndb <path>             run the NDB read\n");
     printf("  --ltp <path>             run the LTP read\n");
@@ -165,8 +137,8 @@ void print_usage() {
     printf("  --no-scan-blocks         --ltp: skip opening every data block, read the folder tree "
            "only\n");
     printf("  --no-folders             --ltp: skip the folder hierarchy walk\n");
-    printf("  --max-messages <N>       --inventory: cap the Message objects scanned (default "
-           "1000000)\n");
+    printf(
+        "  --max-messages <N>       cap the Message objects scanned by --inventory or --subset\n");
     printf("  --max-embedded <N>       --inventory: cap the attached messages scanned (default "
            "1000000)\n");
     printf("  --max-embedded-depth <N> --inventory: how deep message -> attachment -> message may "
@@ -187,6 +159,8 @@ ParseResult parse_options(int argc, wchar_t** argv, std::wstring& path, Action& 
                           ost2pst::msg::SubsetOptions& subset_options, uint64_t& subtree_nid,
                           uint64_t& subset_nid) {
     bool action_chosen = false;
+    // Options may precede the action. Require every option to apply to the chosen read.
+    unsigned allowed = ~0u;
     for (int index = 1; index < argc; ++index) {
         const std::wstring argument = argv[index];
         if (argument == L"--help" || argument == L"-h") {
@@ -210,26 +184,32 @@ ParseResult parse_options(int argc, wchar_t** argv, std::wstring& path, Action& 
             continue;
         }
         if (argument == L"--no-verify-blocks") {
+            allowed &= kActionNdb;
             ndb_options.verify_bid_data = false;
             continue;
         }
         if (argument == L"--no-amap") {
+            allowed &= kActionNdb;
             ndb_options.scan_amap = false;
             continue;
         }
         if (argument == L"--no-scan-blocks") {
+            allowed &= kActionLtp | kActionInventory;
             ltp_options.scan_blocks = false;
             continue;
         }
         if (argument == L"--no-folders") {
+            allowed &= kActionLtp | kActionInventory;
             ltp_options.build_folders = false;
             continue;
         }
         if (argument == L"--no-samples") {
+            allowed &= kActionInventory;
             inventory_options.collect_samples = false;
             continue;
         }
         if (argument == L"--no-payloads") {
+            allowed &= kActionSubset;
             subset_options.collect_payloads = false;
             continue;
         }
@@ -255,28 +235,20 @@ ParseResult parse_options(int argc, wchar_t** argv, std::wstring& path, Action& 
             ndb_options.max_failures = static_cast<size_t>(parsed);
             ltp_options.max_failures = static_cast<size_t>(parsed);
         } else if (argument == L"--nid") {
-            uint64_t parsed = 0;
-            if (!parse_id(value, parsed) || parsed > 0xFFFFFFFFull) {
+            allowed &= kActionLtp;
+            if (ltp_options.dump_requested || !parse_nid(value, ltp_options.dump_nid)) {
                 return kParseError;
             }
-            ltp_options.dump_nid = parsed;
             ltp_options.dump_requested = true;
-        } else if (argument == L"--subtree") {
-            uint64_t parsed = 0;
-            // NID 0 names no node, so an unset --subtree stays distinguishable from a requested
-            // one.
-            if (!parse_id(value, parsed) || parsed == 0 || parsed > 0xFFFFFFFFull) {
+        } else if (argument == L"--subtree" || argument == L"--subset") {
+            const bool subset = argument == L"--subset";
+            if (action_chosen || !parse_nid(value, subset ? subset_nid : subtree_nid)) {
                 return kParseError;
             }
-            subtree_nid = parsed;
-        } else if (argument == L"--subset") {
-            uint64_t parsed = 0;
-            // NID 0 names no node, so an unset --subset stays distinguishable from a requested one.
-            if (!parse_id(value, parsed) || parsed == 0 || parsed > 0xFFFFFFFFull) {
-                return kParseError;
-            }
-            subset_nid = parsed;
+            action = subset ? kActionSubset : kActionSubtree;
+            action_chosen = true;
         } else if (argument == L"--max-messages") {
+            allowed &= kActionInventory | kActionSubset;
             uint64_t parsed = 0;
             if (!parse_count(value, parsed) || parsed > 100000000) {
                 return kParseError;
@@ -285,22 +257,26 @@ ParseResult parse_options(int argc, wchar_t** argv, std::wstring& path, Action& 
             inventory_options.max_associated = parsed;
             subset_options.max_messages = parsed;
         } else if (argument == L"--max-embedded") {
+            allowed &= kActionInventory;
             uint64_t parsed = 0;
             if (!parse_count(value, parsed) || parsed > 100000000) {
                 return kParseError;
             }
             inventory_options.max_embedded = parsed;
         } else if (argument == L"--max-embedded-depth") {
+            allowed &= kActionInventory;
             uint64_t parsed = 0;
             if (!parse_count(value, parsed) || parsed > 64) {
                 return kParseError;
             }
             inventory_options.max_embedded_depth = static_cast<uint32_t>(parsed);
         } else if (argument == L"--max-block-verify") {
+            allowed &= kActionProbe;
             if (!parse_count(value, options.max_block_verify)) {
                 return kParseError;
             }
         } else if (argument == L"--amap-bit-order") {
+            allowed &= kActionProbe | kActionNdb;
             if (value == L"msb" || value == L"msb-first") {
                 options.amap_bit_order = AMapBitOrder::kMostSignificantFirst;
                 ndb_options.amap_bit_order = AMapBitOrder::kMostSignificantFirst;
@@ -314,19 +290,7 @@ ParseResult parse_options(int argc, wchar_t** argv, std::wstring& path, Action& 
             return kParseError;
         }
     }
-    if (subtree_nid != 0) {
-        // --subtree implies its own read: it needs the NID map and the BBT index, not the census.
-        action = kActionSubtree;
-        action_chosen = true;
-    }
-    if (subset_nid != 0) {
-        // --subset needs the same two things --subtree needs, and for the same reason: the
-        // extractor walks the nodes one folder names instead of opening every data block in the
-        // file.
-        action = kActionSubset;
-        action_chosen = true;
-    }
-    return action_chosen && !path.empty() ? kParseOk : kParseError;
+    return action_chosen && (allowed & action) && !path.empty() ? kParseOk : kParseError;
 }
 
 void print_header(const Header& header) {
@@ -1685,7 +1649,7 @@ int run_inventory(const FileReader& file, const std::string& shown_path,
         return kExitRefusal;
     }
     ost2pst::ndb::BlockReadCounters block_counters;
-    ost2pst::ndb::FailureLog block_failures(1);
+    ost2pst::ndb::FailureLog block_failures(ltp_options.max_failures - census.failures.size());
     ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
                                          block_failures);
     // The block source and the failure log belong to this seam, and the inventory reads through
@@ -1706,6 +1670,10 @@ int run_inventory(const FileReader& file, const std::string& shown_path,
     printf("  evidence          %s\n", census.profile_evidence.c_str());
     print_inventory(report);
     print_ltp_findings(census.findings);
+    if (census.failure_total)
+        print_failures(census.failure_total, census.failures);
+    if (block_failures.total())
+        print_failures(block_failures.total(), block_failures.failures());
     printf("RESOURCES\n");
     printf("  peak RSS          %llu bytes (%.1f MiB)\n",
            static_cast<unsigned long long>(peak_working_set_bytes()),
@@ -1747,6 +1715,26 @@ bool report_index_findings(const LtpReadReport& census) {
     return true;
 }
 
+int missing_node(uint64_t nid) {
+    std::fprintf(stderr, "no node with NID 0x%llX\n", static_cast<unsigned long long>(nid));
+    return kExitUsage;
+}
+
+int missing_index_entry(const LtpReadReport& census, uint64_t nid) {
+    if (!report_index_findings(census))
+        return missing_node(nid);
+    printf("\nRESULT: findings present (incomplete index)\n");
+    return kExitCorrupt;
+}
+
+// Targeted reads happen after the index pass. A damaged block may still be decodable.
+bool report_block_findings(const BlockReadCounters& counters,
+                           const ost2pst::ndb::FailureLog& failures) {
+    if (failures.total())
+        print_failures(failures.total(), failures.failures());
+    return failures.total() || counters.not_indexed || counters.out_of_range;
+}
+
 int run_subset(const FileReader& file, const std::string& shown_path,
                const LtpReadOptions& ltp_options, const ost2pst::msg::SubsetOptions& subset_options,
                uint64_t subset_nid) {
@@ -1780,8 +1768,16 @@ int run_subset(const FileReader& file, const std::string& shown_path,
     // own state belongs next to them.
     print_ltp_npm(census);
 
+    if (!census.nodes.node(subset_nid).ok())
+        return missing_index_entry(census, subset_nid);
+    if (ost2pst::ltp::nid_type(subset_nid) != ost2pst::ltp::kNidTypeNormalFolder) {
+        std::fprintf(stderr, "no normal folder with NID 0x%llX\n",
+                     static_cast<unsigned long long>(subset_nid));
+        return kExitUsage;
+    }
+
     ost2pst::ndb::BlockReadCounters block_counters;
-    ost2pst::ndb::FailureLog block_failures(20);
+    ost2pst::ndb::FailureLog block_failures(options.max_failures);
     ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
                                          block_failures);
     const ost2pst::util::Result<ost2pst::msg::SubsetReport> built =
@@ -1801,6 +1797,7 @@ int run_subset(const FileReader& file, const std::string& shown_path,
     if (report.workspace_error)
         return ost2pst::cli::report_input_error(*report.workspace_error);
     const bool index_findings = report_index_findings(census);
+    const bool block_findings = report_block_findings(block_counters, block_failures);
     printf("RESOURCES\n");
     printf("  peak RSS          %llu bytes (%.1f MiB)\n",
            static_cast<unsigned long long>(peak_working_set_bytes()),
@@ -1819,8 +1816,10 @@ int run_subset(const FileReader& file, const std::string& shown_path,
         (report.object_values > report.object_values_carried
              ? report.object_values - report.object_values_carried
              : 0);
-    const bool clean = !index_findings && report.folder.pc_read && report.messages_skipped == 0 &&
-                       report.unreadable_values == 0 && report.rows_without_cells == 0 &&
+    const bool clean = !index_findings && !block_findings && !report.block_error &&
+                       report.folder.pc_read && report.messages_skipped == 0 && !report.capped &&
+                       report.named_unresolved == 0 && report.unreadable_values == 0 &&
+                       report.rows_without_cells == 0 &&
                        report.messages_with_recipient_table ==
                            report.messages_read + report.attachments_embedded &&
                        extraction_failures == 0;
@@ -1878,10 +1877,13 @@ int run_subtree(const FileReader& file, const std::string& shown_path,
            static_cast<unsigned long long>(census.nodes.size()));
 
     ost2pst::ndb::BlockReadCounters block_counters;
-    ost2pst::ndb::FailureLog block_failures(20);
+    ost2pst::ndb::FailureLog block_failures(options.max_failures);
     ost2pst::ltp::FileBlockSource blocks(file, census.profile, census.bbt_index, block_counters,
                                          block_failures);
+    if (!census.nodes.node(subtree_nid).ok())
+        return missing_index_entry(census, subtree_nid);
     ost2pst::ltp::SubtreeDumpOptions dump_options;
+    dump_options.max_failures = options.max_failures;
     const ost2pst::util::Result<ost2pst::ltp::SubtreeDump> dumped =
         ost2pst::ltp::dump_subtree(census.nodes, blocks, census.profile, subtree_nid, dump_options);
     const double seconds =
@@ -1895,6 +1897,7 @@ int run_subtree(const FileReader& file, const std::string& shown_path,
     const ost2pst::ltp::SubtreeDump& dump = dumped.value();
     print_subtree(dump, block_counters);
     const bool index_findings = report_index_findings(census);
+    const bool block_findings = report_block_findings(block_counters, block_failures);
     printf("RESOURCES\n");
     printf("  peak RSS          %llu bytes (%.1f MiB)\n",
            static_cast<unsigned long long>(peak_working_set_bytes()),
@@ -1903,12 +1906,14 @@ int run_subtree(const FileReader& file, const std::string& shown_path,
     // A dump is clean when every block it opened decoded and every list it walked ran to the
     // end. A cap that cut a list short is not corruption, but it does mean the dump is not the
     // whole answer.
-    const bool clean = !index_findings && dump.failure_total == 0 && dump.stats.blocks_bad == 0 &&
-                       !dump.stats.stopped_early && !dump.capped;
+    const bool clean = !index_findings && !block_findings && dump.failure_total == 0 &&
+                       dump.heap.blocks_failed == 0 && dump.stats.blocks_bad == 0 &&
+                       dump.stats.blocks_not_internal == 0 && !dump.stats.stopped_early &&
+                       !dump.capped;
     printf("\nRESULT: %s (%llu logged findings, %llu bad subnode blocks, %llu blocks not flagged"
            " Internal, %llu blocks not indexed%s)\n",
            clean ? "clean" : "findings present",
-           static_cast<unsigned long long>(dump.failure_total),
+           static_cast<unsigned long long>(dump.failure_total + block_failures.total()),
            static_cast<unsigned long long>(dump.stats.blocks_bad),
            static_cast<unsigned long long>(dump.stats.blocks_not_internal),
            static_cast<unsigned long long>(block_counters.not_indexed),
@@ -1937,6 +1942,9 @@ int run_ltp(const FileReader& file, const std::string& shown_path,
     }
     printf("PROFILE\n  detected          %s\n", ost2pst::ndb::file_profile_name(report.profile));
     printf("  evidence          %s\n", report.profile_evidence.c_str());
+    if (ltp_options.dump_requested && !report.dump && !report.failure_total &&
+        !report.findings.decode_failures)
+        return missing_node(ltp_options.dump_nid);
     print_btree("BBT", report.bbt);
     print_btree("NBT", report.nbt);
     print_ltp_nids(report);

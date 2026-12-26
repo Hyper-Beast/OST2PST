@@ -24,6 +24,7 @@
 #include "ost2pst/ltp/name_id.h"
 #include "ost2pst/ltp/nid_map.h"
 #include "ost2pst/ltp/pc.h"
+#include "ost2pst/ltp/subtree_dump.h"
 #include "ost2pst/ltp/tc.h"
 #include "ost2pst/msg/emit.h"
 #include "ost2pst/msg/item_conversion.h"
@@ -809,6 +810,40 @@ void test_a_short_nonfinal_matrix_block_is_counted() {
     TEST_CHECK_MSG(cited, "the note names the section and the block size the rule asks for");
 }
 
+void test_subtree_limits_and_row_matrix() {
+    Fixture fixture;
+    build_fixture(fixture);
+    const auto dump = [&](ltp::SubtreeDumpOptions options = {}) {
+        return ltp::dump_subtree(fixture.census.nodes, fixture.blocks, kProfile, kMessageA,
+                                 options);
+    };
+    for (const auto limit : {1u, 2u}) {
+        ltp::SubtreeDumpOptions options;
+        options.max_nodes = limit;
+        auto result = dump(options);
+        TEST_OK(result, "limited subtree");
+        if (result.ok()) {
+            TEST_CHECK(result.value().capped);
+            TEST_EQ(result.value().subnodes.size() + 1, limit, "node cap includes the root");
+        }
+    }
+    const auto check_matrix = [&](bool valid) {
+        auto result = dump();
+        TEST_OK(result, "subtree with a recipient table");
+        if (result.ok())
+            TEST_EQ(result.value().failure_total == 0, valid, "row matrix completeness");
+    };
+    check_matrix(true);
+    fixture.blocks.add(12, recipient_tc_matrix_subnode({{kRecipientRow, 0}}, 0, {}));
+    check_matrix(false);
+    fixture.blocks.add(12, recipient_tc_block({kRecipientRow}, {{1, 2}}, {}));
+    check_matrix(false);
+    two_block_matrix_fixture(fixture, kTwoBlockFullBytes);
+    check_matrix(true);
+    two_block_matrix_fixture(fixture, kTwoBlockFullBytes - kTwoBlockRowBytes);
+    check_matrix(false);
+}
+
 // The folder and the Message objects under it, counted the way [MS-PST] 2.4.5.2 counts them: by
 // nidParent.
 void test_folder_and_its_messages_are_enumerated() {
@@ -816,6 +851,11 @@ void test_folder_and_its_messages_are_enumerated() {
     TEST_EQ(report.folder.nid, kFolder, "the folder the caller named");
     TEST_CHECK_MSG(report.folder.pc_read, "the Folder object PC read");
     TEST_STR(report.folder.name, "Inbox", "0x3001 PidTagDisplayName read off the Folder object PC");
+    const auto unicode = run_with([](Fixture& fixture) {
+        fixture.blocks.add(
+            1, pc_block({{0x3001, 0x001F, 0x60}}, {{0x60, utf16(u"Inbox \U0001F4E8")}}));
+    });
+    TEST_STR(unicode.folder.name, "Inbox \xf0\x9f\x93\xa8", "UTF-8 folder name");
     TEST_EQ(report.folder_children, 3,
             "NBT entries naming this folder as their nidParent ([MS-PST] 2.4.5.2)");
     TEST_EQ(report.messages_read, 3, "the folder's Message objects");
@@ -1328,6 +1368,8 @@ void test_single_item_extraction_and_fixed_registry() {
     }
     TEST_ERROR(msg::extract_item(fixture.census, fixture.blocks, kFolder, {}), ErrorKind::kBadField,
                "msg.extract.item_kind", "folder is not an item");
+    TEST_ERROR(msg::build_subset(fixture.census, fixture.blocks, kMessageA, {}),
+               ErrorKind::kBadField, "msg.extract.folder_kind", "message is not a folder");
 
     const auto& source_named = fixture.census.name_id_map.entries.front();
     ost2pst::writer::NamedProperty reserved;
@@ -1447,6 +1489,7 @@ void test_emitter_preserves_noncore_properties() {
 } // namespace
 
 int main() {
+    test_subtree_limits_and_row_matrix();
     test_folder_and_its_messages_are_enumerated();
     test_message_properties_are_carried();
     test_recipient_and_attachment_rows_are_read();

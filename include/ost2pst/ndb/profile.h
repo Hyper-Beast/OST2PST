@@ -16,4 +16,7 @@ const char *file_profile_name(FileProfile profile);
 // extension is never consulted.
 util::Result<FileProfile> detect_profile(const util::FileReader &file, uint64_t bbt_root_ib);
 
+// Compare the header version with the geometry established by detect_profile.
+util::Status validate_profile_version(FileProfile profile, uint16_t version);
+
 } // namespace ost2pst::ndb

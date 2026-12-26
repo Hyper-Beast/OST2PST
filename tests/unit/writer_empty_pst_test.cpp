@@ -27,6 +27,7 @@
 #include "ost2pst/util/sig.h"
 #include "ost2pst/writer/empty_pst.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -53,15 +54,7 @@ using ost2pst::writer::WrittenBlock;
 
 const char *kTempName = "ost2pst_writer_empty_pst_test.pst";
 
-std::filesystem::path temp_path(const char *name) {
-    std::filesystem::path path = std::filesystem::temp_directory_path();
-    path /= name;
-    std::error_code ignored;
-    if (!ost2pst::test::keep_candidate()) {
-        std::filesystem::remove(path, ignored);
-    }
-    return path;
-}
+using ost2pst::test::temp_path;
 
 // [MS-PST] 2.4.3.2 ENTRYID: four zero flag bytes, the Provider UID, then the NID. The Provider UID is
 // the writer's own fixed value, recorded in research/blank-pst-diff.md.

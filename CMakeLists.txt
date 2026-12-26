@@ -156,11 +156,11 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)
+elseif(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake")
+  # A previously enabled build still has a CTest manifest pointing at stale binaries.
+  # Have CMake regenerate the top-level manifest with no tests or subdirectories.
+  enable_testing()
 endif()
-
-
-
-
 
 # Project-authored audits; external libpff is supplied separately to Python/tools.
 option(OST2PST_BUILD_AUDIT_TOOLS "Build independent reference/content audit executables" OFF)

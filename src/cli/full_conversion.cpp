@@ -200,7 +200,8 @@ struct FolderState {
 Result<std::map<uint32_t, FolderState>>
 folders(const ltp::LtpReadReport& census, ltp::BlockSource& blocks,
         const msg::MailboxManifest& manifest, const msg::OutcomeLedger& ledger,
-        std::shared_ptr<util::Workspace> resources, const archive::Projection* projection) {
+        std::shared_ptr<util::Workspace> resources, const archive::Projection* projection,
+        bool& input_phase) {
     std::map<uint32_t, FolderState> result;
     auto retained = std::make_shared<util::MemoryReservation>(resources->memory);
     util::ValueSpool spool(resources);
@@ -235,11 +236,17 @@ folders(const ltp::LtpReadReport& census, ltp::BlockSource& blocks,
                 return *extracted.value().fatal_io;
             if (extracted.value().workspace_error)
                 return *extracted.value().workspace_error;
+            if (extracted.value().block_error) {
+                input_phase = true;
+                return *extracted.value().block_error;
+            }
             if (!extracted.value().folder.pc_read || extracted.value().unreadable_values != 0 ||
-                extracted.value().named_unresolved != 0)
-                return invalid("full.folder_read", folder.source_nid,
+                extracted.value().named_unresolved != 0) {
+                input_phase = true;
+                return invalid("full.folder_read", nid,
                                "folder content is unavailable; hierarchy cannot be published")
                     .error();
+            }
             auto emitted = msg::build_emit_folder(extracted.value().folder, manifest.registry);
             if (!emitted.ok())
                 return emitted.error();
@@ -462,7 +469,7 @@ Status verify_candidate(const writer::Publication& publication, uint64_t size,
         const msg::ItemPopulation observed{value.attachments_embedded, value.recipients_read,
                                            value.attachments_read, value.attachments_opaque,
                                            value.payload_bytes};
-        if (observed != outcome.committed || value.messages_read != 1 ||
+        if (value.block_error || observed != outcome.committed || value.messages_read != 1 ||
             value.unreadable_values != 0 || value.named_unresolved != 0 ||
             value.messages_without_pc != 0 || value.recipient_table_failures != 0 ||
             value.attachment_table_failures != 0 || value.attachment_pc_failures != 0 ||
@@ -683,6 +690,7 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
         options.scan_blocks = false;
         options.build_folders = false;
         options.index_workspace_budget = hooks.index_workspace_budget;
+        options.strict_block_reads = true;
         auto read = ltp::read_ltp(file, options);
         if (!read.ok())
             return read.error();
@@ -864,7 +872,8 @@ Result<int> convert(const std::wstring& input, const std::wstring& output, bool 
                           !unsupported_coverage;
     if (publication.phase() == writer::PublicationPhase::kBuilding) {
         progress.show("folders", &ledger, manifest.items.size(), 0, true);
-        auto states_result = folders(census, blocks, manifest, ledger, resources, projection);
+        auto states_result =
+            folders(census, blocks, manifest, ledger, resources, projection, input_phase);
         if (!states_result.ok())
             return states_result.error();
         auto states = states_result.take();

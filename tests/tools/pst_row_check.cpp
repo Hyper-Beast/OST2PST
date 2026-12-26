@@ -120,13 +120,13 @@ bool read_pc_props(FileBlockSource& blocks, const LtpReadReport& census, uint32_
            !stats.trailing_bytes && !failures.total() && errors.empty();
 }
 
-void inspect_table_row(const util::FileReader& file, const LtpReadReport& census,
+bool inspect_table_row(const util::FileReader& file, const LtpReadReport& census,
                        uint32_t folder_nid, uint32_t table_type, uint32_t row_id,
                        const std::vector<PropInfo>& pc_props) {
     auto ref = census.nodes.sibling(folder_nid, table_type);
     if (!ref.ok() || !ref.value().bid_data) {
         std::printf("  parent_table type=0x%X missing\n", unsigned(table_type));
-        return;
+        return false;
     }
     ndb::BlockReadCounters counters_a, counters_b;
     ndb::FailureLog failures;
@@ -141,16 +141,16 @@ void inspect_table_row(const util::FileReader& file, const LtpReadReport& census
                   failures) != NodeOpen::kOk ||
         !node.source || !node.page_map_ok || node.header.b_client_sig != kClientSigTc) {
         std::printf("  parent_table type=0x%X unreadable\n", unsigned(table_type));
-        return;
+        return false;
     }
     auto decoded = read_tc(node.header, *node.source);
     if (!decoded.ok()) {
         std::printf("  parent_table type=0x%X decode_failed\n", unsigned(table_type));
-        return;
+        return false;
     }
     const auto& table = decoded.value();
     BthStats bth;
-    bool found_row = false;
+    size_t matches = 0;
     uint32_t target_index = 0;
     uint64_t total_rows = 0;
     auto walked = walk_tc_row_index(
@@ -158,26 +158,27 @@ void inspect_table_row(const util::FileReader& file, const LtpReadReport& census
         [&](const TcRowId& entry) {
             ++total_rows;
             if (entry.row_id == row_id) {
-                found_row = true;
+                ++matches;
                 target_index = entry.row_index;
             }
             return true;
         },
         bth, failures);
-    if (!walked.ok() || !found_row) {
+    if (!walked.ok() || matches != 1 || bth.skipped_records || bth.stopped_early ||
+        bth.trailing_bytes) {
         std::printf("  parent_table type=0x%X rows=%llu row_present=%s\n", unsigned(table_type),
-                    static_cast<unsigned long long>(total_rows), found_row ? "yes" : "no");
-        return;
+                    static_cast<unsigned long long>(total_rows), matches ? "yes" : "no");
+        return false;
     }
     std::printf("  parent_table type=0x%X rows=%llu row_index=%u cols=%zu\n", unsigned(table_type),
                 static_cast<unsigned long long>(total_rows), target_index, table.columns.size());
     if (!table.info.hnid_rows)
-        return;
+        return false;
     const auto width = tc_row_size(table.info);
     const auto capacity = tc_rows_per_block(ndb::block_max_size(census.profile), width,
                                             ndb::block_trailer_size(census.profile));
     if (!capacity)
-        return;
+        return false;
     std::map<uint32_t, PropInfo> by_tag;
     std::map<uint16_t, uint16_t> pc_type_of_id;
     for (const auto& p : pc_props) {
@@ -191,7 +192,7 @@ void inspect_table_row(const util::FileReader& file, const LtpReadReport& census
                                 trees, failures);
     uint64_t base = 0;
     bool compared = false;
-    (void)matrix_values.stream(table.info.hnid_rows, [&](util::ByteView bytes) -> util::Status {
+    const auto inspect_rows = [&](util::ByteView bytes) -> util::Status {
         const auto rows = bytes.size() / width;
         if (!compared && target_index >= base && target_index - base < rows) {
             auto row = bytes.sub((target_index - base) * width, width);
@@ -220,13 +221,14 @@ void inspect_table_row(const util::FileReader& file, const LtpReadReport& census
                         const auto hnid = cell.value().value.u32(0).value();
                         if (hnid) {
                             tc_subnode = hid_type(hnid) != kHidTypeHid;
-                            auto len = cell_values.stream(
-                                hnid, [&](util::ByteView chunk) -> util::Status {
+                            auto len =
+                                cell_values.stream(hnid, [&](util::ByteView chunk) -> util::Status {
                                     hash_bytes(tc_hash, chunk, tc_all_zero);
                                     return {};
                                 });
-                            if (len.ok())
-                                tc_bytes = len.value();
+                            if (!len.ok())
+                                return len.error();
+                            tc_bytes = len.value();
                         }
                     }
                 }
@@ -236,24 +238,24 @@ void inspect_table_row(const util::FileReader& file, const LtpReadReport& census
                 const bool size_diff =
                     pc_exists && pc_it->second.bytes != tc_bytes &&
                     !(type == 0x000B && pc_it->second.bytes == 4 && tc_bytes == 1);
-                const bool value_diff =
-                    pc_exists && !tc_absent && !size_diff &&
-                    (type == 0x000B ? (pc_it->second.bool_set != tc_bool_set)
-                                    : (pc_it->second.hash != tc_hash));
+                const bool value_diff = pc_exists && !tc_absent && !size_diff &&
+                                        (type == 0x000B ? (pc_it->second.bool_set != tc_bool_set)
+                                                        : (pc_it->second.hash != tc_hash));
                 if (pc_exists != !tc_absent || size_diff || value_diff) {
-                    std::printf("  tc_diff tag=%08X pc=%s(%llu) tc=%s(%llu)", col.tag,
-                                pc_exists ? (pc_it->second.absent ? "empty" : "yes") : "no",
-                                static_cast<unsigned long long>(pc_exists ? pc_it->second.bytes : 0),
-                                tc_absent ? "no" : "yes",
-                                static_cast<unsigned long long>(tc_bytes));
+                    std::printf(
+                        "  tc_diff tag=%08X pc=%s(%llu) tc=%s(%llu)", col.tag,
+                        pc_exists ? (pc_it->second.absent ? "empty" : "yes") : "no",
+                        static_cast<unsigned long long>(pc_exists ? pc_it->second.bytes : 0),
+                        tc_absent ? "no" : "yes", static_cast<unsigned long long>(tc_bytes));
                     if (value_diff)
                         std::printf(" value_diff=yes");
                     if (!pc_exists && any_id != pc_type_of_id.end())
                         std::printf(" pc_other_type=%04X", unsigned(any_id->second));
                     std::puts("");
                 }
-                if (pc_exists && !tc_absent && (pc_it->second.bytes >= 2048 || tc_bytes >= 2048 ||
-                                                pc_it->second.in_subnode || tc_subnode)) {
+                if (pc_exists && !tc_absent &&
+                    (pc_it->second.bytes >= 2048 || tc_bytes >= 2048 || pc_it->second.in_subnode ||
+                     tc_subnode)) {
                     std::printf("  tc_large tag=%08X bytes=%llu pc_subnode=%s tc_subnode=%s\n",
                                 col.tag, static_cast<unsigned long long>(pc_it->second.bytes),
                                 pc_it->second.in_subnode ? "yes" : "no", tc_subnode ? "yes" : "no");
@@ -263,7 +265,9 @@ void inspect_table_row(const util::FileReader& file, const LtpReadReport& census
         }
         base += capacity;
         return {};
-    });
+    };
+    const auto matrix = matrix_values.stream(table.info.hnid_rows, inspect_rows);
+    return matrix.ok() && compared && !failures.total() && errors.empty();
 }
 
 void print_props(const std::vector<PropInfo>& props, bool mark_projected) {
@@ -500,6 +504,7 @@ int inspect(const std::wstring& path, const std::vector<uint32_t>& ids, bool att
     }
     LtpReadOptions options;
     options.scan_blocks = options.build_folders = false;
+    options.strict_block_reads = true;
     auto read = read_ltp(file.value(), options);
     if (!read.ok() || read.value().refusal || read.value().profile != ndb::FileProfile::kPst) {
         std::puts("Cannot read a supported Unicode PST index.");
@@ -543,16 +548,20 @@ int inspect(const std::wstring& path, const std::vector<uint32_t>& ids, bool att
         if (type == kNidTypeNormalFolder) {
             print_folder_siblings(census, id);
             print_props(props, false);
-            if (ref.nid_parent && ref.nid_parent != id)
-                inspect_table_row(file.value(), census, ref.nid_parent, kNidTypeHierarchyTable, id,
-                                  props);
+            if (ref.nid_parent && ref.nid_parent != id &&
+                !inspect_table_row(file.value(), census, ref.nid_parent, kNidTypeHierarchyTable, id,
+                                   props))
+                status = 3;
             continue;
         }
         print_props(props, true);
         if (ref.bid_sub) {
             SubnodeStats sub;
             auto children = walk_subnode_entries(ref.bid_sub, blocks, sub, failures);
-            if (children.ok()) {
+            if (!children.ok() || sub.blocks_bad || sub.blocks_not_internal ||
+                sub.entries_skipped || sub.stopped_early) {
+                status = 3;
+            } else {
                 size_t att = 0, ltp_sub = 0;
                 bool has_rt = false, has_at = false;
                 for (const auto& c : children.value()) {
@@ -572,24 +581,26 @@ int inspect(const std::wstring& path, const std::vector<uint32_t>& ids, bool att
                             att, ltp_sub);
             }
         }
-        inspect_table_row(
-            file.value(), census, ref.nid_parent,
-            type == kNidTypeAssocMessage ? kNidTypeAssocContentsTable : kNidTypeContentsTable, id,
-            props);
+        if (!inspect_table_row(file.value(), census, ref.nid_parent,
+                               type == kNidTypeAssocMessage ? kNidTypeAssocContentsTable
+                                                            : kNidTypeContentsTable,
+                               id, props))
+            status = 3;
         if (ref.nid_parent && printed_parents.insert(ref.nid_parent).second) {
             auto parent = census.nodes.node(ref.nid_parent);
-            if (parent.ok() && nid_type(ref.nid_parent) == kNidTypeNormalFolder) {
-                std::vector<PropInfo> fprops;
-                if (read_pc_props(blocks, census, ref.nid_parent, parent.value(), fprops)) {
-                    std::printf("ParentFolder=%X parent=%X props=%zu\n", ref.nid_parent,
-                                parent.value().nid_parent, fprops.size());
-                    print_folder_siblings(census, ref.nid_parent);
-                    print_props(fprops, false);
-                }
+            std::vector<PropInfo> fprops;
+            if (!parent.ok() || nid_type(ref.nid_parent) != kNidTypeNormalFolder ||
+                !read_pc_props(blocks, census, ref.nid_parent, parent.value(), fprops)) {
+                status = 3;
+                continue;
             }
+            std::printf("ParentFolder=%X parent=%X props=%zu\n", ref.nid_parent,
+                        parent.value().nid_parent, fprops.size());
+            print_folder_siblings(census, ref.nid_parent);
+            print_props(fprops, false);
         }
     }
-    return status;
+    return failures.total() ? 3 : status;
 }
 
 bool parse_hex_ids(std::string_view input, std::vector<uint32_t>& out) {

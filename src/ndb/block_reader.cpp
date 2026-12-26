@@ -1,6 +1,7 @@
 #include "ost2pst/ndb/block_reader.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -51,16 +52,14 @@ Result<BlockData> read_block(const util::FileReader& file, FileProfile profile,
                           "the BBT does not index this BID");
     }
 
-    const auto before = failures.total();
-    auto block = read_indexed_block(file, profile, *entry, index.permuted(), counters, failures);
-    if (block.ok() && index.strict_reads() && failures.total() != before)
-        return make_error(ErrorKind::kBadField, "BLOCKTRAILER.integrity", entry->ib, entry->bid);
-    return block;
+    return read_indexed_block(file, profile, *entry, index.permuted(), counters, failures,
+                              index.strict_reads());
 }
 
 Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile profile,
                                      const BbtEntry& record, bool permuted,
-                                     BlockReadCounters& counters, FailureLog& failures) {
+                                     BlockReadCounters& counters, FailureLog& failures,
+                                     bool strict_reads) {
     ++counters.requested;
     const auto* entry = &record;
     const uint64_t footprint = block_footprint(profile, entry->cb);
@@ -94,6 +93,12 @@ Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile p
     }
     ++counters.decoded;
     const BlockTrailer& trailer = decoded.value();
+    std::optional<util::DataError> first_error;
+    const auto mismatch = [&](util::DataError error) {
+        failures.add(error);
+        if (!first_error)
+            first_error = std::move(error);
+    };
 
     // [MS-PST] 2.2.2.7.7.3 and 2.2.2.8.1 describe the same block from the index side and the block
     // side, so the two must agree on the BID and the raw size.
@@ -101,15 +106,16 @@ Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile p
         ++counters.cb_matches;
     } else {
         ++counters.cb_mismatches;
-        failures.add(trailer_at, "BLOCKTRAILER.cb", trailer.cb,
-                     "BBTENTRY.cb is " + std::to_string(entry->cb));
+        mismatch(make_error(ErrorKind::kBadField, "BLOCKTRAILER.cb", trailer_at, trailer.cb,
+                            "BBTENTRY.cb is " + std::to_string(entry->cb)));
     }
     if (trailer.bid == entry->bid) {
         ++counters.bid_matches;
     } else {
         ++counters.bid_mismatches;
-        failures.add(trailer_at, "BLOCKTRAILER.bid", trailer.bid,
-                     "BBTENTRY.bid is " + std::to_string(entry->bid));
+        mismatch(make_error(ErrorKind::kBadField, "BLOCKTRAILER.bid",
+                            trailer_at + kBlockTrailerBidOffset, trailer.bid,
+                            "BBTENTRY.bid is " + std::to_string(entry->bid)));
     }
 
     const uint16_t expected_sig = util::compute_sig(entry->ib, trailer.bid);
@@ -117,8 +123,9 @@ Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile p
         ++counters.sig_ok;
     } else {
         ++counters.sig_failed;
-        failures.add(trailer_at, "BLOCKTRAILER.wSig", trailer.w_sig,
-                     "expected " + std::to_string(expected_sig));
+        mismatch(make_error(ErrorKind::kBadSignature, "BLOCKTRAILER.wSig",
+                            trailer_at + kBlockTrailerWSigOffset, trailer.w_sig,
+                            "expected " + std::to_string(expected_sig)));
     }
 
     // [MS-PST] 2.2.2.8.1: dwCRC covers only the cb raw data bytes.
@@ -131,9 +138,14 @@ Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile p
         ++counters.crc_ok;
     } else {
         ++counters.crc_failed;
-        failures.add(trailer_at, "BLOCKTRAILER.dwCRC", trailer.dw_crc,
-                     "block CRC over " + std::to_string(trailer.cb) + " bytes does not match");
+        mismatch(
+            make_error(ErrorKind::kBadCrc, "BLOCKTRAILER.dwCRC",
+                       trailer_at + kBlockTrailerCrcOffset, trailer.dw_crc,
+                       "block CRC over " + std::to_string(trailer.cb) + " bytes does not match"));
     }
+
+    if ((strict_reads || permuted) && first_error)
+        return *first_error;
 
     BlockData block;
     block.bid = entry->bid;
@@ -149,17 +161,13 @@ Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile p
     block.uncompressed_cb = trailer.ost_uncompressed_cb;
     if (profile == FileProfile::kOst &&
         (!block.uncompressed_cb || block.uncompressed_cb > block_max_cb(profile)))
-        return make_error(ErrorKind::kBadField, "BLOCKTRAILER.ostUncompressedCb", trailer_at,
-                          block.uncompressed_cb);
+        return make_error(ErrorKind::kBadField, "BLOCKTRAILER.ostUncompressedCb",
+                          trailer_at + kOstBlockTrailerUncompressedCbOffset, block.uncompressed_cb);
     block.compressed = profile == FileProfile::kOst && trailer.ost_uncompressed_cb != trailer.cb;
     buffer.resize(trailer.cb);
     if (permuted) {
         // [MS-PST] 2.2.2.8.1, 2.2.2.8.3.1.1: validate the stored bytes before
         // decoding the payload. Internal blocks, padding and trailers are never encoded.
-        if (!crc_ok)
-            return make_error(ErrorKind::kBadCrc, "BLOCKTRAILER.dwCRC", trailer_at, trailer.dw_crc);
-        if (trailer.cb != entry->cb || trailer.bid != entry->bid || trailer.w_sig != expected_sig)
-            return make_error(ErrorKind::kBadField, "BLOCKTRAILER", trailer_at, entry->bid);
         if (!block.internal)
             for (auto& byte : buffer)
                 byte = kPermuteDecode[byte];

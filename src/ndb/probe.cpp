@@ -133,8 +133,8 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
             ++blocks.bid_matches;
         } else {
             ++blocks.bid_mismatches;
-            failures.add(entry.ib + trailer_at, "BLOCKTRAILER.bid", trailer.bid,
-                         "BBTENTRY.bid is " + std::to_string(entry.bid));
+            failures.add(entry.ib + trailer_at + kBlockTrailerBidOffset, "BLOCKTRAILER.bid",
+                         trailer.bid, "BBTENTRY.bid is " + std::to_string(entry.bid));
         }
 
         const uint16_t expected_sig = util::compute_sig(entry.ib, trailer.bid);
@@ -142,8 +142,8 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
             ++blocks.sig_ok;
         } else {
             ++blocks.sig_failed;
-            failures.add(entry.ib + trailer_at, "BLOCKTRAILER.wSig", trailer.w_sig,
-                         "expected " + std::to_string(expected_sig));
+            failures.add(entry.ib + trailer_at + kBlockTrailerWSigOffset, "BLOCKTRAILER.wSig",
+                         trailer.w_sig, "expected " + std::to_string(expected_sig));
         }
 
         // [MS-PST] 2.2.2.8.1: dwCRC covers only the cb raw data bytes; padding is not part of it.
@@ -158,7 +158,8 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
             ++blocks.crc_ok;
         } else {
             ++blocks.crc_failed;
-            failures.add(entry.ib + trailer_at, "BLOCKTRAILER.dwCRC", trailer.dw_crc,
+            failures.add(entry.ib + trailer_at + kBlockTrailerCrcOffset, "BLOCKTRAILER.dwCRC",
+                         trailer.dw_crc,
                          "block CRC over " + std::to_string(trailer.cb) + " bytes does not match");
         }
 
@@ -174,8 +175,8 @@ Status verify_blocks(const util::FileReader& file, FileProfile profile, const Bb
                 ++blocks.uncompressed_cb_matches;
             } else {
                 ++blocks.uncompressed_cb_mismatches;
-                failures.add(entry.ib + trailer_at, "BLOCKTRAILER.ostUncompressedCb",
-                             trailer.ost_uncompressed_cb,
+                failures.add(entry.ib + trailer_at + kOstBlockTrailerUncompressedCbOffset,
+                             "BLOCKTRAILER.ostUncompressedCb", trailer.ost_uncompressed_cb,
                              "BBTENTRY +18 is " + std::to_string(entry.c_ref));
             }
             // [MS-PST] 2.2.2.7.7.3 names this slot dwPadding and says it MUST be zero; on the
@@ -400,20 +401,13 @@ Result<ProbeReport> probe_file(const util::FileReader& file, const ProbeOptions&
     FailureLog failures(options.max_failures);
     ProbeCounters& counters = report.counters;
 
-    // [MS-PST] 2.2.2.1 HEADER; libpff PFF notes "Content types" and "Format types":
-    // SM/SO identifies the client, not the page size. Version 23 uses ordinary Unicode
-    // pages; version 36 uses 4 KiB pages. detect_profile separately validated the root CRC.
-    const auto version = report.header.w_ver;
-    const bool four_k = report.profile == FileProfile::kOst;
-    if ((version == 23 && four_k) || (version == 36 && !four_k)) {
-        failures.add(kHeaderOffset + kWVerOffset, "HEADER.wVer", version,
-                     "format version disagrees with validated " +
-                         std::to_string(page_size(report.profile)) + "-byte pages");
-    }
+    const auto geometry = validate_profile_version(report.profile, report.header.w_ver);
+    if (!geometry.ok())
+        failures.add(geometry.error());
 
     counters.file_eof_matches_size = report.header.root.ib_file_eof == file.size();
     if (!counters.file_eof_matches_size) {
-        failures.add(kHeaderOffset + kRootIbFileEofOffset, "ROOT.ibFileEof",
+        failures.add(kRootOffset + kRootIbFileEofOffset, "ROOT.ibFileEof",
                      report.header.root.ib_file_eof, "file size is " + std::to_string(file.size()));
     }
 

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -188,24 +189,6 @@ void tally(std::map<std::string, uint64_t>& tallies, const DataError& error) {
 std::string hex_id(uint64_t value) {
     char text[24];
     std::snprintf(text, sizeof(text), "0x%llX", static_cast<unsigned long long>(value));
-    return text;
-}
-
-// A PST string is Unicode and the spec never null terminates one ([MS-PST] 2.4.7.4 for the
-// Name-to-ID Map, 2.3.3.3 for a PC value), but Outlook writes a terminator anyway. The decode stops
-// at the first NUL and never reads past the bytes it was handed.
-std::u16string decode_utf16(ByteView bytes) {
-    std::u16string text;
-    for (uint64_t offset = 0; offset + 1 < bytes.size(); offset += 2) {
-        Result<uint16_t> unit = bytes.u16(offset);
-        if (!unit.ok()) {
-            break;
-        }
-        if (unit.value() == 0) {
-            break;
-        }
-        text.push_back(static_cast<char16_t>(unit.value()));
-    }
     return text;
 }
 
@@ -407,7 +390,7 @@ void read_folder_name(const NodeRef& ref, BlockSource& blocks, LtpHeapCounters& 
                                   failures.add(bytes.error());
                                   return true;
                               }
-                              folder.name = name_id_utf8(decode_utf16(bytes.value()));
+                              folder.name = display_utf16le(bytes.value());
                               folder.name_present = true;
                               return true;
                           });
@@ -540,7 +523,9 @@ Status walk_folder_tree(const NidMap& nodes, BlockSource& blocks, uint64_t root_
     return {};
 }
 
-std::string render_property_value(const PcRecord& record, ValueSource& values) {
+static std::string render_property_value(const PcRecord& record, ValueSource& values,
+                                         bool& resolved) {
+    resolved = true;
     const PropTypeInfo info = prop_type_info(record.prop_type);
     char text[96];
 
@@ -564,6 +549,7 @@ std::string render_property_value(const PcRecord& record, ValueSource& values) {
                 return std::to_string(value.value());
             }
         }
+        resolved = false;
         return "unreadable";
     }
 
@@ -572,6 +558,7 @@ std::string render_property_value(const PcRecord& record, ValueSource& values) {
     }
     const Result<ByteView> bytes = values.value(record.value_hnid);
     if (!bytes.ok()) {
+        resolved = false;
         std::snprintf(text, sizeof(text), "unresolved HNID %s", hex_id(record.value_hnid).c_str());
         return text;
     }
@@ -583,13 +570,18 @@ std::string render_property_value(const PcRecord& record, ValueSource& values) {
     }
     const uint16_t base = static_cast<uint16_t>(record.prop_type & ~kPropTypeMultiValuedFlag);
     if (base == 0x001F) {
-        return truncate_text(name_id_utf8(decode_utf16(bytes.value())), 200);
+        return truncate_text(display_utf16le(bytes.value()), 200);
     }
     if (base == 0x001E) {
         return truncate_text(decode_ansi(bytes.value()), 200);
     }
     std::snprintf(text, sizeof(text), "%zu bytes", bytes.value().size());
     return text;
+}
+
+std::string render_property_value(const PcRecord& record, ValueSource& values) {
+    bool resolved;
+    return render_property_value(record, values, resolved);
 }
 
 Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOptions& options) {
@@ -619,6 +611,9 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         return profile.error();
     }
     report.profile = profile.value();
+    const auto geometry = ndb::validate_profile_version(report.profile, report.header.w_ver);
+    if (!geometry.ok())
+        return geometry.error();
     const bool permuted = report.header.b_crypt_method == ndb::kCryptMethodPermute;
     if (permuted && report.profile != ndb::FileProfile::kPst)
         return util::make_error(util::ErrorKind::kUnsupported, "HEADER.bCryptMethod",
@@ -642,7 +637,8 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         if (!walked.ok())
             return walked.error();
         report.bbt = btree.stats();
-        report.bbt_index = ndb::BbtIndex::from_entries(btree.take_entries(), permuted);
+        report.bbt_index =
+            ndb::BbtIndex::from_entries(btree.take_entries(), permuted, options.strict_block_reads);
         if (report.bbt_index.duplicates())
             failures.add(report.header.root.bbt_bref.ib, "BBTENTRY.bid",
                          report.bbt_index.duplicates(),
@@ -957,11 +953,16 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         merge_subnode_stats(report.subnodes, report.folder_stats.subnodes);
     }
 
+    // A missing requested node must not discard findings from an incomplete index.
+    std::optional<NodeRef> ref;
     if (options.dump_requested) {
-        const Result<NodeRef> ref = nodes.node(options.dump_nid);
-        if (!ref.ok()) {
-            return ref.error(); // the CLI reports an NID the file does not carry as a failed read
-        }
+        auto lookup = nodes.node(options.dump_nid);
+        if (lookup.ok())
+            ref = lookup.take();
+        else
+            report.dump_error = lookup.error();
+    }
+    if (ref) {
         LtpNodeDump dump;
         dump.nid = ref.value().nid;
         dump.bid_data = ref.value().bid_data;
@@ -1001,20 +1002,23 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
             HeapSource& heap_source = *node.source;
             NodeValueSource values(heap_source, ref.value().bid_sub, report.profile, other,
                                    report.subnodes, report.data_trees, failures);
-            LtpPcCounters dump_counters;
-            scan_property_context(node, dump.nid, static_cast<uint8_t>(nid_type(dump.nid)),
-                                  dump_counters, nullptr, failures, [&](const PcRecord& record) {
-                                      dump.properties.push_back(record);
-                                      return true;
-                                  });
+            BthStats stats;
+            const auto pc_status = read_pc(
+                node.header, node.profile, heap_source,
+                [&](const PcRecord& record) {
+                    dump.properties.push_back(record);
+                    return true;
+                },
+                stats, failures);
+            if (!pc_status.ok())
+                report.dump_error = pc_status.error();
             for (const PcRecord& record : dump.properties) {
-                const bool answerable = record.value_inline || record.value_absent ||
-                                        values.value(record.value_hnid).ok();
                 const uint32_t tag =
                     (static_cast<uint32_t>(record.prop_id) << kTcTagPropIdShift) | record.prop_type;
                 LtpPropertyValue item;
                 item.tag = tag;
-                item.value = render_property_value(record, values);
+                bool answerable;
+                item.value = render_property_value(record, values, answerable);
                 // [MS-PST] 2.4.7.1: an NPID is 0x8000 plus wPropIdx, so a tag in that range is a
                 // named property, and only the Name-to-ID Map says what it is called and which
                 // property set it belongs to. The same string name under another property set is
@@ -1075,7 +1079,7 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
         for (PcRecord& record : dump.properties) {
             record.value = ByteView(); // the inline bytes it pointed at belong to this scope
         }
-        report.dump = dump;
+        report.dump = std::move(dump);
     }
 
     // Every use above is done, so the map the walk built moves into the report for the layer above.
@@ -1095,8 +1099,12 @@ Result<LtpReadReport> read_ltp(const util::FileReader& file, const LtpReadOption
     // structure the literature names but this reader does not decode is not a failure -- it is
     // itemized in `findings` and has to be justified in the milestone evidence, which is what the
     // old "HNPAGEMAP.cAlloc 1 next to RESULT: clean" hid.
-    report.clean = report.failure_total == 0 && report.findings.decode_failures == 0 &&
-                   !report.folder_stats.stopped_early && !report.folder_stats.depth_capped;
+    const bool dump_clean =
+        !report.dump_error &&
+        (!report.dump || (!report.dump->values_unresolved && !report.dump->named_unresolved));
+    report.clean = dump_clean && report.failure_total == 0 &&
+                   report.findings.decode_failures == 0 && !report.folder_stats.stopped_early &&
+                   !report.folder_stats.depth_capped;
     return report;
 }
 

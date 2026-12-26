@@ -266,6 +266,10 @@ void check_free_map_boundary() {
         TEST_EQ(page.u16(498).value(), 0u, "FMap signature");
         TEST_EQ(page.u64(504).value(), first_fmap, "FMap back pointer");
         TEST_EQ(page.u32(500).value(), crc32(ByteView(found->second.data(), 496)), "FMap CRC");
+        // Outlook leaves these legacy slots untouched when it frees blocks or grows the PST.
+        // Exercise both the populated part and the unused tail of the first external FMap.
+        TEST_CHECK(std::all_of(found->second.begin(), found->second.begin() + 496,
+                               [](uint8_t byte) { return byte == 0xFF; }));
     }
     const auto amap = output.fixed_maps.find(first_fmap - 1024);
     TEST_CHECK(amap != output.fixed_maps.end());

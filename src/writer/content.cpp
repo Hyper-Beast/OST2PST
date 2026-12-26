@@ -1190,10 +1190,10 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         StoreSubnode attached_subnode;
         bool carried_message = false;
         bool carried_object = false;
-        uint64_t embedded_bytes = 0;
+        uint64_t object_bytes = 0;
         if (attachment.has_object_payload) {
             // MS-PST 2.3.3.5: regenerate Nid and ulSize around the unchanged object bytes.
-            // Raw data uses the existing NID_TYPE_LTP subnode allocation, not a source NID.
+            // SCANPST rejects an ordinary NID_TYPE_LTP here, even for identical bytes.
             const auto method =
                 std::find_if(properties.begin(), properties.end(),
                              [](const PcProperty& p) { return p.prop_id == 0x3705; });
@@ -1211,7 +1211,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                 return make_error(ErrorKind::kUnsupported, "PtypObject.ulSize", index, payload_size,
                                   "object size exceeds the DWORD field");
             }
-            auto nid = object_local_nids.take(ltp::kNidTypeLtp);
+            auto nid = object_local_nids.take(kOleStorageNidType);
             if (!nid.ok())
                 return nid.error();
             attached_subnode.nid = nid.value();
@@ -1236,6 +1236,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
             ++builder.report.values_written;
             ++builder.report.opaque_objects;
             builder.report.attachment_bytes += payload_size;
+            object_bytes = payload_size;
             carried_object = true;
         }
         if (attachment.has_embedded) {
@@ -1253,7 +1254,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
                 return embedded.error();
             }
             const uint64_t carried_bytes = subtree_bytes(embedded.value().subnode, builder);
-            embedded_bytes = carried_bytes;
+            object_bytes = carried_bytes;
             if (carried_bytes > UINT32_MAX)
                 return make_error(ErrorKind::kUnsupported, "PtypObject.ulSize", index, carried_bytes);
             properties.push_back(object_property(kTagAttachData, embedded.value().nid,
@@ -1276,13 +1277,13 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
             builder.note(attach_context + ": no 0x3701 payload to write ([MS-PST] 2.4.6.2.2)");
         }
         // [MS-PST] 2.4.6.1-2. SCANPST counts logical PC values including 0x0E20.
-        // For an attached message, count the rebuilt subtree in place of the
-        // PtypObject descriptor. Preserve opaque method-6 sizes separately.
-        uint64_t value_bytes = embedded_bytes;
+        // Count the rebuilt message subtree or OLE storage bytes once in place of
+        // the PtypObject descriptor. The projected row uses this same size.
+        uint64_t value_bytes = object_bytes;
         if (value_bytes > INT32_MAX)
             return make_error(ErrorKind::kUnsupported, "writer.attachment.size", index, value_bytes);
         for (const auto& property : properties) {
-            if (carried_object || (carried_message && property.prop_id == kTagAttachData))
+            if ((carried_object || carried_message) && property.prop_id == kTagAttachData)
                 continue;
             // Inline values occupy a DWORD slot even for a one-byte Boolean.
             const auto bytes = ltp::prop_type_is_inline(property.prop_type)
@@ -1295,7 +1296,7 @@ Result<MessageBuild> build_message(const ContentMessage& message, uint32_t paren
         }
         for (auto& property : properties) {
             const auto tag = (uint32_t{property.prop_id} << 16) | property.prop_type;
-            if (tag == 0x0E200003 && !carried_object) {
+            if (tag == 0x0E200003) {
                 auto value = read_integer(property);
                 if (!value.ok())
                     return value.error();

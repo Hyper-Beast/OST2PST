@@ -63,15 +63,19 @@ is not promised. RTF/OLE interpretation is outside the reader scope: preserve av
 | `tests/tools` | Optional independent reference/content/API/export comparison tools |
 | `scripts` | Toolchain, layer checks and verification runners |
 
-CMake 3.22+, Visual Studio 2022 C++ tools, Windows x64. Use `scripts/dev.cmd` to enter the
-toolchain (discovered using `vswhere`, overridable with `VSCDEV_BAT`). Default tests require
-Python 3.8+. Use `-DBUILD_TESTING=OFF` for application-only builds. Runtime uses the standard
-C++/Microsoft runtime and Windows APIs, with no third-party format library. See README for commands.
+Build for Windows x64 with Visual Studio 2022 C++ tools and CMake 3.22+ or with VS 2026
+and its bundled CMake. Use `scripts/dev.cmd` to enter the toolchain. It uses `vswhere`,
+prefers VS 2022 and accepts a `VSCDEV_BAT` override. Use a separate build directory per generator.
+Default tests require Python 3.8+. Use `-DBUILD_TESTING=OFF` for application-only builds.
+The programs use the standard C++ and Microsoft runtimes and Windows APIs.
+No third-party format library is required. See README for commands.
 
 Fixtures/golden JSON are generated in the CMake build tree at configuration. If fixture generator
 code changes, rerun CMake configuration before building/testing. Test directories may be generated
 outside the source checkout by setting `-B` to another directory. Public code contains no private
 binary fixtures. Keep outputs, sidecars, exports and third-party checkouts ignored and local.
+For C++ tests that need temporary files, use `test::temp_path` from `tests/unit/test_scratch.h`.
+It reserves a separate directory per process so parallel builds can safely reuse fixture names.
 
 ## 3. Architecture and data flow
 
@@ -251,8 +255,8 @@ type (MS-PST 2.4.5–6, MS-OXCMSG 2.2.1.6, libpff mapi.h). Preserve other bits.
 Reserve a missing Integer32 message size before measuring the logical bytes of its
 external data blocks and descendants. Attachment size includes logical PC values with
 typed widths for inline fields, even when payload data is missing or empty. Count a
-rebuilt embedded message's subtree once in place of its eight-byte object descriptor.
-Keep opaque method-6 object sizes separate. Project size, method, rendering position,
+rebuilt embedded message's subtree or the raw method-6 object bytes once in place
+of the eight-byte object descriptor. Project size, method, rendering position,
 short filename and any other matching column present in the Attachment Table schema
 from the object PC (excluding row bookkeeping and `0x3701`, narrowing `PtypBoolean`
 from four PC bytes to one TC byte).
@@ -297,6 +301,23 @@ the PC subnode's `bidData` without truncating either copy). Preserve the full so
 strings. This observation does not establish a PST length limit or justify truncating
 the originals.
 
+### OLE attachment storage
+
+For method 6, keep `0x3701000D` as a PtypObject and copy its storage bytes without
+rendering them. [MS-PST 2.3.3.5](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/49457d57-820e-453d-bbc0-1d192a999814)
+defines the heap descriptor. Microsoft's [PidTagAttachDataObject](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagattachdataobject-canonical-property)
+describes the IStorage interface. A new local subnode of type `0x09` carries
+the opaque data. This type is inferred from one sample, not in MS-PST or libpff notes.
+It is a writer policy. Source extraction still follows the stored reference.
+
+Outlook 16.0.20625.20254 wrote two such subnodes for synthetic IStorage objects
+with 256-byte and 10,240-byte streams. The full storage lengths were 2,560 and
+11,776 bytes. In each case PR_ATTACH_SIZE also counted 32 bytes of PC metadata.
+With a generic LTP subnode, Outlook omitted the affected attachment from its collection
+and SCANPST reported invalid NIDType 31 and mismatched rows. Read-only PST verification
+reports that storage type as `attachment.ole_nid`. Pre-publication verification checks
+the generated type, payload length, logical size and row projections recursively.
+
 ### Attachment consistency and storage experiment
 
 For top-level messages, `--verify` and pre-publication verification walk the
@@ -319,15 +340,18 @@ roots per message and excludes XXBLOCKs. Pre-publication checks require matching
 data BIDs for these top-level projections of 2048 bytes or more. Missing
 sharing, including cache exhaustion, can therefore stop experimental conversion.
 
-Use a fresh output path. For a Ninja build with audit tools, run the optional
+Use a fresh output path. For a build with audit tools, run the optional
 integration test with an installed SCANPST that writes English logs.
 
 ```bat
 python tests\tools\scanpst_attachments.py --build build --scanpst "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE" --messages 3
+python tests\tools\scanpst_attachments.py --build build --config Release --scanpst "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE" --messages 3 --ole-attachment
 ```
 
-The script generates synthetic data and scans a disposable copy. It checks
-the first scan before repair and retains evidence in the build directory.
+Use `--config Release` for the Release configuration of a Visual Studio build.
+The script generates synthetic data, requests one scan without repair on a
+disposable copy, checks that the file did not change, and retains its log.
+The log is essential because clean and affected copies can return the same exit code.
 Three messages test ordinary MIME data. Use `--messages 19 --outlook-compatibility` for
 length boundaries, duplicate attachments and shared prefixes with unequal tails.
 SCANPST 16.0.20625.20232 warned on the default 19-message fixture despite equal
@@ -640,10 +664,18 @@ NBT can omit messages even when every remaining item reads successfully. Refuse
 before replacing any destination. The subset and subtree diagnostics can still
 show readable entries but must report index findings and exit 3.
 
+Conversion and mapped content comparison use strict block reads. A trailer size,
+identifier, signature or CRC mismatch prevents the block from entering a conversion.
+Keep typed failures independent of the display limit. A failed item read can produce
+a skipped item, while an unreadable folder prevents publication even on resume.
+Diagnostic scans may inspect damaged bytes but must preserve findings in the verdict.
+
 Read-only modes reject conversion flags before opening inputs. Numeric options start with an
-ASCII digit, parse fully, fit the destination range and obey option-specific zero rules. Preserve
-Unicode path display. Usage/I/O/output/recovery failures exit 1; unsupported input/explicit limits
-exit 2; corruption, findings and incomplete conversion exit 3. Source-phase provenance must reach
+ASCII digit, parse fully, fit the destination range and obey option-specific zero rules.
+NIDs are nonzero 32-bit values in decimal or `0x` hexadecimal. Padded decimal tokens stay decimal.
+Reject empty file arguments and conflicting diagnostic actions. Preserve Unicode path display.
+Usage, I/O, output and recovery failures exit 1. Unsupported input and explicit limits
+exit 2. Corruption, findings and incomplete conversion exit 3. Source-phase provenance must reach
 the CLI rather than guessing error classes from field names. An output's existence is not success.
 
 <a id="verification"></a>
@@ -656,6 +688,11 @@ confirmation. It lends one stable reader at a time through a synchronous visitor
 The engine inspects ordered snapshots, records source-local identities, maps selected
 items into volumes and verifies each output. Metadata lists can share one spillable
 workspace. Selection sets and process memory must be measured separately.
+
+Before writing a volume, reconcile selected IDs across all volumes with the source
+metadata. Each duplicate must reference a retained item in the same volume, with a
+matching nonempty fingerprint. The retained item may occur later in the same source
+or in a later source. Both source ordinals and item IDs participate in the lookup.
 
 Resume requires the ordered input identities and matching plan, volume, destination,
 options and converter identity. Do not reuse a journal after changing the plan.
@@ -703,6 +740,10 @@ not be called complete acceptance. Inputs are supplied using `OST2PST_SAMPLE`, `
 `LIBPFF`, `SUBSET_FOLDER`, `BUILD`, `CONFIG` and `LOGDIR`. `LIBPFF` expects separately built
 Windows libraries/tools under `third_party/libpff/vs2022/Release/x64` by default; the API probe
 compile uses upstream headers in that checkout. Blank oracle and mailbox stay read-only.
+The script owns its default outputs `$BUILD/m4-empty.pst` and `$BUILD/m5-subset.pst`.
+Replacing an existing custom `CANDIDATE` or `SUBSET_CANDIDATE` requires `OVERWRITE=1`.
+This flag never permits replacing the sample or oracle through an alias. A build configured
+with `BUILD_TESTING=OFF` leaves the unit test result at NOT VERIFIED.
 
 The Bash meta-test is opt-in via `OST2PST_EXTERNAL_GATE_TESTS=ON`, requires libpff/Git Bash and
 uses a build directory under the source checkout. It creates logs/synthetic outputs under `build`.
@@ -731,6 +772,24 @@ cases and restart/reopen. Outlook may rewrite the copy. Never open the immutable
 No repair prompt, duplicate/orphan content or root-opening failure is acceptable. SCANPST output
 must be assessed rather than declared harmless without evidence. Local tests do not replace this
 gate. Existing one-version acceptance does not automatically cover changed writer code.
+
+### Free maps after Outlook writes
+
+Keep the authoritative allocation bits and `cbAMapFree` in sync with the physical file.
+[MS-PST 2.2.2.7.5](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/9054ab04-2bc4-4e3d-a1af-f72cd46394a1)
+requires the periodic FMap pages and their checksums.
+[MS-PST 2.6.1](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/9d2083cf-fd37-4a0d-b61a-d2ef10a89a04)
+recommends leaving those pages unchanged after creation. The writer initializes all
+496 external FMap slots to `0xFF`, including slots covering future growth. This external
+fill is inferred from one sample, not in MS-PST or libpff notes. It matches an Outlook
+16.0.20625.20254 store created with synthetic attachments. Readers still use the AMaps.
+
+A PST that stored the final longest free runs and zeroed its unused FMap tail passed
+its initial scan. Outlook subsequently changed AMaps and allocated new regions while
+leaving every FMap unchanged. The stale bytes matched the offsets and both values in
+every SCANPST `csFree` diagnostic. Test a fresh, closed copy both before and after
+Outlook writes. Keep block reference findings separate and check them against the
+original BBT and the graph reachable from the new NBT.
 
 ### Writer trap checklist (Gate 3)
 

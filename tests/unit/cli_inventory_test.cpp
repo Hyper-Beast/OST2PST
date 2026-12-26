@@ -39,14 +39,14 @@ struct Run {
 
 // The CLI is a separate process, so the fixture and its report stay in the test's own directory and the
 // report is read back instead of being re-derived here.
-Run run_inventory(const std::string &name) {
+Run run_ostinfo(const std::string& name, const std::string& options = "--inventory --no-folders") {
     const std::string log = name + ".out";
-    // Unquoted on purpose: cmd /c strips the outer pair of quotes of a command line that has more than
-    // two of them, which merges the executable and its arguments into one token. Neither path has a space.
-    const std::string command =
-        std::string(OST2PST_OSTINFO_EXE) + " --inventory --no-folders " + name + " > " + log + " 2>&1";
+    // cmd /c consumes the outer quotes. Keep the executable quoted inside them.
+    const std::string arguments = " " + options + " " + name + " > " + log + " 2>&1";
+    const std::wstring command = L"\"\"" OST2PST_OSTINFO_EXE L"\"" +
+                                 std::wstring(arguments.begin(), arguments.end()) + L"\"";
     Run run;
-    run.code = std::system(command.c_str());
+    run.code = _wsystem(command.c_str());
     run.output = ost2pst::test::read_text(log);
     std::remove(log.c_str());
     return run;
@@ -85,7 +85,7 @@ std::vector<uint8_t> unreadable_value_fixture() {
 
 void test_a_clean_inventory_exits_zero() {
     write_file("cli_inventory_clean.ost", fixture(false));
-    const Run run = run_inventory("cli_inventory_clean.ost");
+    const Run run = run_ostinfo("cli_inventory_clean.ost");
     expect_text(run, "INVENTORY: NODE TYPES");
     expect_text(run, "STATUS (whether this run read everything it counted)");
     expect_text(run, "1 readable");
@@ -95,7 +95,7 @@ void test_a_clean_inventory_exits_zero() {
 
 void test_an_unreadable_property_context_exits_corrupt() {
     write_file("cli_inventory_bad.ost", fixture(true));
-    const Run run = run_inventory("cli_inventory_bad.ost");
+    const Run run = run_ostinfo("cli_inventory_bad.ost");
     expect_text(run, "INVENTORY: NODE TYPES");
     expect_text(run, "RESULT: findings present");
     expect_text(run, "decode failure");
@@ -106,12 +106,27 @@ void test_an_unreadable_property_context_exits_corrupt() {
 // count that quietly drops by one.
 void test_content_a_value_source_refused_exits_corrupt() {
     write_file("cli_inventory_content.ost", unreadable_value_fixture());
-    const Run run = run_inventory("cli_inventory_content.ost");
+    const Run run = run_ostinfo("cli_inventory_content.ost");
     expect_text(run, "body content");
     expect_text(run, "1 unreadable");
     expect_text(run, "content unreadable");
     expect_text(run, "RESULT: findings present");
     TEST_EQ(run.code, kExitCorrupt, "a body value that did not read exits 3");
+}
+
+void test_targeted_reads_surface_failures() {
+    // The targeted reads must report their own findings even without a global census.
+    for (auto options : {"--ltp --no-folders --no-scan-blocks --nid 0x2004", "--subtree 0x2004"}) {
+        const std::string name = "cli_target.ost";
+        write_file(name, fixture(false));
+        TEST_EQ(run_ostinfo(name, options).code, kExitOk, "clean targeted read");
+        for (const auto& bytes : {fixture(true), unreadable_value_fixture()}) {
+            write_file(name, bytes);
+            const auto result = run_ostinfo(name, options);
+            TEST_EQ(result.code, kExitCorrupt, "unreadable property context or value");
+            expect_text(result, "RESULT: findings present");
+        }
+    }
 }
 
 } // namespace
@@ -120,5 +135,6 @@ int main() {
     test_a_clean_inventory_exits_zero();
     test_an_unreadable_property_context_exits_corrupt();
     test_content_a_value_source_refused_exits_corrupt();
+    test_targeted_reads_surface_failures();
     return ost2pst::test::finish("cli_inventory_test");
 }

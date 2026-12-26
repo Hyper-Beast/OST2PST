@@ -3,11 +3,9 @@
 // store. Both modes re-read the file they just wrote with the same readers this project uses on
 // real mailboxes, because a writer that never opens its own bytes can only claim it wrote
 // something, not that the bytes mean what they should.
-#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <cwchar>
 #include <filesystem>
 #include <system_error>
 #define NOMINMAX
@@ -33,6 +31,8 @@
 #include "read_only.h"
 
 namespace {
+
+using ost2pst::cli::to_utf8;
 
 enum ExitCode : int {
     kExitOk = 0,
@@ -62,20 +62,11 @@ void print_usage() {
     printf("      properties those items use, into a new store built from the minimum mailbox\n");
     printf("  --max-messages <N>   with --folder, cap the Message objects taken from the folder\n");
     printf("                       (default 64)\n");
-    printf("  --force              allow overwriting an existing output file\n");
+    printf("  --force              allow overwrite with --empty or --folder only\n");
     printf("  --help               this text\n");
     printf("\n");
     printf("exit: 0 success, 1 usage/IO/operational failure, 2 unsupported input format,\n");
     printf("      3 corrupt input, verification findings or incomplete conversion\n");
-}
-
-bool parse_positive(const std::wstring& text, int base, uint64_t& value) {
-    if (text.empty() || text.front() < L'0' || text.front() > L'9')
-        return false;
-    errno = 0;
-    wchar_t* end = nullptr;
-    value = std::wcstoull(text.c_str(), &end, base);
-    return errno == 0 && end != text.c_str() && *end == L'\0' && value != 0;
 }
 
 std::string error_text(int error) {
@@ -151,13 +142,13 @@ int reread(const std::wstring& output, uint64_t expected_bytes) {
     ost2pst::util::Result<ost2pst::util::FileReader> opened =
         ost2pst::util::FileReader::open(output);
     if (!opened.ok()) {
-        std::fprintf(stderr, "cannot re-open %ls: %s\n", output.c_str(),
+        std::fprintf(stderr, "cannot re-open %s: %s\n", to_utf8(output).c_str(),
                      ost2pst::util::format_error(opened.error()).c_str());
         return kExitIo;
     }
     const ost2pst::util::FileReader& file = opened.value();
     if (file.size() != expected_bytes) {
-        std::fprintf(stderr, "%ls is %llu bytes, the writer wrote %llu\n", output.c_str(),
+        std::fprintf(stderr, "%s is %llu bytes, the writer wrote %llu\n", to_utf8(output).c_str(),
                      static_cast<unsigned long long>(file.size()),
                      static_cast<unsigned long long>(expected_bytes));
         return kExitIo;
@@ -166,7 +157,7 @@ int reread(const std::wstring& output, uint64_t expected_bytes) {
     ost2pst::util::Result<ost2pst::ndb::ProbeReport> probed =
         ost2pst::ndb::probe_file(file, ost2pst::ndb::ProbeOptions());
     if (!probed.ok()) {
-        std::fprintf(stderr, "probe failed on %ls: %s\n", output.c_str(),
+        std::fprintf(stderr, "probe failed on %s: %s\n", to_utf8(output).c_str(),
                      ost2pst::util::format_error(probed.error()).c_str());
         return kExitIo;
     }
@@ -185,7 +176,7 @@ int reread(const std::wstring& output, uint64_t expected_bytes) {
     ost2pst::util::Result<ost2pst::ltp::LtpReadReport> read =
         ost2pst::ltp::read_ltp(file, ost2pst::ltp::LtpReadOptions());
     if (!read.ok()) {
-        std::fprintf(stderr, "ltp read failed on %ls: %s\n", output.c_str(),
+        std::fprintf(stderr, "ltp read failed on %s: %s\n", to_utf8(output).c_str(),
                      ost2pst::util::format_error(read.error()).c_str());
         return kExitIo;
     }
@@ -223,7 +214,7 @@ int run_empty(const std::wstring& output, bool force) {
     ost2pst::util::Result<ost2pst::writer::EmptyPstImage> built =
         ost2pst::writer::build_empty_pst();
     if (!built.ok()) {
-        std::fprintf(stderr, "writing %ls failed: %s\n", output.c_str(),
+        std::fprintf(stderr, "writing %s failed: %s\n", to_utf8(output).c_str(),
                      ost2pst::util::format_error(built.error()).c_str());
         return kExitIo;
     }
@@ -231,16 +222,16 @@ int run_empty(const std::wstring& output, bool force) {
     const WriteOutcome written = write_file(output, image.bytes, force);
     if (!written.ok) {
         if (written.exists) {
-            std::fprintf(stderr, "%ls already exists, refusing to overwrite it (pass --force)\n",
-                         output.c_str());
+            std::fprintf(stderr, "%s already exists, refusing to overwrite it (pass --force)\n",
+                         to_utf8(output).c_str());
         } else {
-            std::fprintf(stderr, "cannot write %ls: %s\n", output.c_str(),
+            std::fprintf(stderr, "cannot write %s: %s\n", to_utf8(output).c_str(),
                          error_text(written.error).c_str());
         }
         return kExitIo;
     }
 
-    printf("wrote %ls\n", output.c_str());
+    printf("wrote %s\n", to_utf8(output).c_str());
     printf("  image size        %llu bytes\n", static_cast<unsigned long long>(image.bytes.size()));
     printf("  blocks            %llu, bidNextB %llu, bidNextP %llu\n",
            static_cast<unsigned long long>(image.blocks.size()),
@@ -532,7 +523,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     ost2pst::util::Result<ost2pst::util::FileReader> opened =
         ost2pst::util::FileReader::open_stable(input);
     if (!opened.ok()) {
-        std::fprintf(stderr, "cannot open %ls: %s\n", input.c_str(),
+        std::fprintf(stderr, "cannot open %s: %s\n", to_utf8(input).c_str(),
                      ost2pst::util::format_error(opened.error()).c_str());
         return kExitIo;
     }
@@ -549,9 +540,10 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     options.scan_blocks = false;
     options.build_folders = false;
     options.dump_requested = false;
+    options.strict_block_reads = true;
     ost2pst::util::Result<ost2pst::ltp::LtpReadReport> read = ost2pst::ltp::read_ltp(file, options);
     if (!read.ok()) {
-        std::fprintf(stderr, "ltp read failed on %ls: %s\n", input.c_str(),
+        std::fprintf(stderr, "ltp read failed on %s: %s\n", to_utf8(input).c_str(),
                      ost2pst::util::format_error(read.error()).c_str());
         return ost2pst::cli::input_error_exit(read.error());
     }
@@ -578,8 +570,8 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     ost2pst::util::Result<ost2pst::msg::SubsetReport> subset =
         ost2pst::msg::build_subset(census, blocks, folder_nid, subset_options);
     if (!subset.ok()) {
-        std::fprintf(stderr, "folder 0x%llX could not be read out of %ls: %s\n",
-                     static_cast<unsigned long long>(folder_nid), input.c_str(),
+        std::fprintf(stderr, "folder 0x%llX could not be read out of %s: %s\n",
+                     static_cast<unsigned long long>(folder_nid), to_utf8(input).c_str(),
                      ost2pst::util::format_error(subset.error()).c_str());
         return ost2pst::cli::input_error_exit(subset.error());
     }
@@ -588,6 +580,8 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
         return ost2pst::cli::report_input_error(*extracted.fatal_io);
     if (extracted.workspace_error)
         return ost2pst::cli::report_input_error(*extracted.workspace_error);
+    if (extracted.block_error)
+        return ost2pst::cli::report_input_error(*extracted.block_error);
 
     ost2pst::util::Result<ost2pst::msg::EmitOutcome> emitted =
         ost2pst::msg::build_emit_request(extracted, ost2pst::msg::EmitOptions());
@@ -601,7 +595,7 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     ost2pst::util::Result<ost2pst::writer::StoreOutcome> built =
         ost2pst::writer::build_store(emitted.value().request);
     if (!built.ok()) {
-        std::fprintf(stderr, "writing %ls failed: %s\n", output.c_str(),
+        std::fprintf(stderr, "writing %s failed: %s\n", to_utf8(output).c_str(),
                      ost2pst::util::format_error(built.error()).c_str());
         return ost2pst::cli::input_error_exit(built.error());
     }
@@ -610,16 +604,16 @@ int run_folder(const std::wstring& input, const std::wstring& output, uint64_t f
     const WriteOutcome written = write_file(output, store.image.bytes, force);
     if (!written.ok) {
         if (written.exists) {
-            std::fprintf(stderr, "%ls already exists, refusing to overwrite it (pass --force)\n",
-                         output.c_str());
+            std::fprintf(stderr, "%s already exists, refusing to overwrite it (pass --force)\n",
+                         to_utf8(output).c_str());
         } else {
-            std::fprintf(stderr, "cannot write %ls: %s\n", output.c_str(),
+            std::fprintf(stderr, "cannot write %s: %s\n", to_utf8(output).c_str(),
                          error_text(written.error).c_str());
         }
         return kExitIo;
     }
 
-    printf("wrote %ls\n", output.c_str());
+    printf("wrote %s\n", to_utf8(output).c_str());
     print_conversion(extracted, emitted.value().report, store.report);
     const bool complete = conversion_complete(extracted, emitted.value().report, store.report);
     const int status = reread(output, store.image.bytes.size());
@@ -697,9 +691,8 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
                 return kExitUsage;
             }
             const std::wstring value = argv[++index];
-            if (folder_nid != 0 || !parse_positive(value, 0, folder_nid) ||
-                folder_nid > UINT32_MAX) {
-                std::fprintf(stderr, "--folder needs a NID, got %ls\n", value.c_str());
+            if (folder_nid != 0 || !parse_nid(value, folder_nid)) {
+                std::fprintf(stderr, "--folder needs a NID, got %s\n", to_utf8(value).c_str());
                 return kExitUsage;
             }
             continue;
@@ -712,14 +705,19 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
                 return kExitUsage;
             }
             const std::wstring value = argv[++index];
-            if (!parse_positive(value, 10, max_messages)) {
+            if (!parse_count(value, max_messages) || !max_messages) {
                 std::fprintf(stderr, "--max-messages needs a count above zero\n");
                 return kExitUsage;
             }
             continue;
         }
-        if (!argument.empty() && argument[0] == kDash) {
-            std::fprintf(stderr, "unknown argument: %ls\n", argument.c_str());
+        // An empty argument must not shift the next path into a writable position.
+        if (argument.empty()) {
+            std::fprintf(stderr, "file arguments must not be empty\n");
+            return kExitUsage;
+        }
+        if (argument[0] == kDash) {
+            std::fprintf(stderr, "unknown argument: %s\n", to_utf8(argument).c_str());
             print_usage();
             return kExitUsage;
         }
@@ -728,7 +726,7 @@ int ost2pst::cli::run_converter(int argc, wchar_t** argv) {
         } else if (output.empty()) {
             output = argument;
         } else {
-            std::fprintf(stderr, "too many file arguments: %ls\n", argument.c_str());
+            std::fprintf(stderr, "too many file arguments: %s\n", to_utf8(argument).c_str());
             return kExitUsage;
         }
     }

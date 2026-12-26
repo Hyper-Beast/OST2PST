@@ -7,6 +7,7 @@
 
 #include "ost2pst/util/sha256.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -87,7 +88,7 @@ void check_rejected_updates_leave_state_intact() {
 }
 
 void check_file_streaming() {
-    const auto path = std::filesystem::temp_directory_path() / "ost2pst_sha256_test.bin";
+    const auto path = ost2pst::test::temp_path("ost2pst_sha256_test.bin");
     std::vector<uint8_t> bytes(1048593);
     for (size_t i = 0; i < bytes.size(); ++i)
         bytes[i] = static_cast<uint8_t>(i % 251);

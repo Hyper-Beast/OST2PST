@@ -130,6 +130,12 @@ endif()
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME gui_catalog_test COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/generate_gui_strings.py" --check)
+  add_test(NAME fixture_isolation_test COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/unit/fixture_isolation_test.py"
+    "$<TARGET_FILE:sha256_test>" "$<TARGET_FILE:value_spool_test>")
+  add_test(NAME verification_scripts_test COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/unit/verification_scripts_test.py"
+    "$<TARGET_FILE:ost2pst>" "$<TARGET_FILE:cli_fixture_builder>")
   if(OST2PST_BUILD_GUI)
     add_executable(gui_host_boundaries_test unit/gui_host_boundaries_test.cpp)
     target_link_libraries(gui_host_boundaries_test PRIVATE ost2pst_gui_native)
@@ -166,6 +172,10 @@ if(Python3_Interpreter_FOUND)
     "${CMAKE_CURRENT_SOURCE_DIR}/attachment_metadata_test.py"
     "$<TARGET_FILE:ost2pst>" "$<TARGET_FILE:cli_fixture_builder>" 1)
   if(WIN32 AND OST2PST_BUILD_AUDIT_TOOLS)
+    add_test(NAME mapped_content_compare_test COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/mapped_content_compare_test.py"
+      "$<TARGET_FILE:mapped_content_compare>" "$<TARGET_FILE:cli_fixture_builder>"
+      "$<TARGET_FILE:ost2pst>")
     add_test(NAME pst_row_check_test COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/pst_row_check_test.py"
       "$<TARGET_FILE:PstRowCheck>" "$<TARGET_FILE:cli_fixture_builder>"

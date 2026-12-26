@@ -198,5 +198,7 @@ std::string name_id_guid_text(const std::vector<uint8_t>& guid);
 
 const char* name_id_guid_name(uint16_t guid_index);
 std::string name_id_utf8(const std::u16string& name);
+// Display a UTF-16LE property up to the first NUL, leaving the original bytes untouched.
+std::string display_utf16le(util::ByteView bytes);
 
 } // namespace ost2pst::ltp

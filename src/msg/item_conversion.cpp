@@ -2,33 +2,10 @@
 
 #include <limits>
 
-#include "ost2pst/ltp/data_tree.h"
 #include "ost2pst/ltp/layout.h"
 
 namespace ost2pst::msg {
 namespace {
-
-// Display logs intentionally cap findings. Capture typed I/O independently so a later
-// disk-read failure cannot disappear behind earlier source findings or be relabelled corrupt.
-class TrackedBlocks final : public ltp::BlockSource {
-  public:
-    explicit TrackedBlocks(ltp::BlockSource& source) : source_(source) {}
-    util::Result<ltp::BlockBytes> block(uint64_t bid) override {
-        auto result = source_.block(bid);
-        if (!result.ok()) {
-            if (result.error().kind == util::ErrorKind::kIo && !io_error)
-                io_error = result.error();
-            if (result.error().kind == util::ErrorKind::kUnsupported)
-                unsupported = true;
-        }
-        return result;
-    }
-    std::optional<util::DataError> io_error;
-    bool unsupported = false;
-
-  private:
-    ltp::BlockSource& source_;
-};
 
 bool object_population_complete(const SubsetMessage& message) {
     if (!message.pc_read || !message.subnodes_complete ||
@@ -191,12 +168,9 @@ util::Result<PreparedItem> prepare_item(const ltp::LtpReadReport& census, ltp::B
         return util::make_error(util::ErrorKind::kBadField, "conversion.item_manifest",
                                 item.source_nid, item.source_parent,
                                 "source identity disagrees with the manifest");
-    TrackedBlocks tracked(blocks);
     SubsetOptions extraction_options = options;
     extraction_options.collect_payloads = true;
-    auto extracted = extract_item(census, tracked, item.source_nid, extraction_options);
-    if (tracked.io_error)
-        return *tracked.io_error;
+    auto extracted = extract_item(census, blocks, item.source_nid, extraction_options);
     if (!extracted.ok())
         return extracted.error();
     SubsetReport report = extracted.take();
@@ -209,8 +183,11 @@ util::Result<PreparedItem> prepare_item(const ltp::LtpReadReport& census, ltp::B
     result.outcome.source = {report.attachments_embedded, report.recipients_read,
                              report.attachments_read, report.attachments_opaque,
                              report.payload_bytes};
-    result.outcome.source_complete = population_complete(report);
+    result.outcome.source_complete = !report.block_error && population_complete(report);
     source_findings(result, report);
+    if (report.block_error)
+        result.diagnostics.push_back(
+            {{item.source_nid}, "source.block", util::format_error(*report.block_error)});
     if (report.workspace_error)
         result.diagnostics.push_back({{item.source_nid},
                                       "extraction.workspace",
@@ -230,9 +207,8 @@ util::Result<PreparedItem> prepare_item(const ltp::LtpReadReport& census, ltp::B
         source_diagnostics(message, {}, result.diagnostics);
     }
     if (!result.outcome.source_complete || report.unreadable_values != 0) {
-        result.outcome.status = (tracked.unsupported || report.unsupported_values)
-                                    ? ItemStatus::kSkippedUnsupported
-                                    : ItemStatus::kSkippedCorrupt;
+        result.outcome.status = report.unsupported_values ? ItemStatus::kSkippedUnsupported
+                                                          : ItemStatus::kSkippedCorrupt;
         return result;
     }
     if (report.named_unresolved != 0) {

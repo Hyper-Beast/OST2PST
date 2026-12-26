@@ -1,8 +1,10 @@
 #include "read_only.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cwchar>
 #include <vector>
 
 #define NOMINMAX
@@ -20,6 +22,18 @@
 
 namespace ost2pst::cli {
 namespace {
+
+bool parse_unsigned(const std::wstring& text, int base, uint64_t& value) {
+    if (text.empty() || text.front() < L'0' || text.front() > L'9')
+        return false;
+    errno = 0;
+    wchar_t* end = nullptr;
+    const auto parsed = std::wcstoull(text.c_str(), &end, base);
+    if (errno != 0 || end != text.c_str() + text.size())
+        return false;
+    value = parsed;
+    return true;
+}
 
 void print_failures(const std::vector<ndb::ProbeFailure>& failures) {
     for (const auto& failure : failures)
@@ -129,6 +143,15 @@ int inspect(const std::wstring& input, const std::wstring& output, bool dry_run)
     return census.findings.unsupported ? 3 : 0;
 }
 } // namespace
+
+bool parse_nid(const std::wstring& text, uint64_t& value) {
+    const bool hex = text.starts_with(L"0x") || text.starts_with(L"0X");
+    return parse_unsigned(text, hex ? 16 : 10, value) && value != 0 && value <= UINT32_MAX;
+}
+
+bool parse_count(const std::wstring& text, uint64_t& value) {
+    return parse_unsigned(text, 10, value);
+}
 
 std::string to_utf8(const std::wstring& wide) {
     if (wide.empty())

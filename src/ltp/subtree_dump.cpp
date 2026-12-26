@@ -48,6 +48,12 @@ struct Ctx {
     std::map<std::string, uint64_t> errors;
     bool capped = false;
     bool row_ids_capped = false;
+
+    // Some lower-level walks log failures themselves. Other readers only return an error.
+    void record(uint64_t before, const util::DataError& error) {
+        if (failures.total() == before)
+            failures.add(error);
+    }
 };
 
 void note(DumpNode &node, const std::string &text) {
@@ -63,6 +69,7 @@ void note(DumpNode &node, const std::string &text) {
 void read_property_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
     std::vector<PcRecord> records;
     BthStats bth;
+    const auto before = ctx.failures.total();
     const Status walked = read_pc(heap_node.header, ctx.profile, *heap_node.source,
                                   [&](const PcRecord &record) {
                                       ++node.pc_records;
@@ -75,6 +82,7 @@ void read_property_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
                                   },
                                   bth, ctx.failures);
     if (!walked.ok()) {
+        ctx.record(before, walked.error());
         note(node, "Property Context did not read: " + util::format_error(walked.error()));
         return;
     }
@@ -97,11 +105,14 @@ void read_property_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
         } else if (item.absent) {
             item.answered = true;
         } else {
-            const Result<ByteView> value = values.value(record.value_hnid);
+            // Only the length is displayed. Stream large attachment and body values once.
+            const auto prior = ctx.failures.total();
+            const auto value = values.stream(record.value_hnid, [](ByteView) { return Status{}; });
             if (value.ok()) {
                 item.answered = true;
-                item.bytes = value.value().size();
-            }
+                item.bytes = value.value();
+            } else
+                ctx.record(prior, value.error());
         }
         node.pc.push_back(item);
     }
@@ -117,6 +128,7 @@ void read_property_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
 void read_table_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
     const Result<TcTable> table = read_tc(heap_node.header, *heap_node.source);
     if (!table.ok()) {
+        ctx.failures.add(table.error());
         note(node, "Table Context did not read: " + util::format_error(table.error()));
         return;
     }
@@ -133,9 +145,13 @@ void read_table_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
     }
 
     BthStats bth;
+    uint64_t required_rows = 0;
+    const auto before = ctx.failures.total();
     const Status walked = walk_tc_row_index(info, ctx.profile, *heap_node.source,
                                             [&](const TcRowId &row) {
                                                 ++node.tc.rows;
+                                                required_rows = std::max(
+                                                    required_rows, uint64_t{row.row_index} + 1);
                                                 if (node.tc.row_ids.size() < ctx.options.max_row_ids) {
                                                     node.tc.row_ids.push_back(row.row_id);
                                                 } else {
@@ -145,38 +161,65 @@ void read_table_context(DumpNode &node, NodeHeap &heap_node, Ctx &ctx) {
                                             },
                                             bth, ctx.failures);
     if (!walked.ok()) {
+        ctx.record(before, walked.error());
         note(node, "RowIndex BTH did not walk: " + util::format_error(walked.error()));
     }
     node.tc.matrix_bytes = node.tc.rows * node.tc.row_size;
+    // RowIndex may be sparse. Each referenced slot must fit in a whole row within
+    // one block, excluding unused tail bytes ([MS-PST] 2.3.4.4).
+    const auto check_rows = [&](uint64_t available) {
+        if (required_rows > available) {
+            const auto detail = "RowIndex requires " + std::to_string(required_rows) +
+                                " row slots but the Row Matrix holds " + std::to_string(available);
+            ctx.failures.add(info.header_offset + kTcInfoRowsOffset, "TCINFO.hnidRows",
+                             node.tc.hnid_rows, detail);
+            note(node, detail);
+        }
+    };
 
     if (node.tc.matrix_in_heap) {
         const Result<ByteView> matrix = heap_node.source->heap(node.tc.hnid_rows);
         if (matrix.ok()) {
             node.tc.matrix_stored_bytes = matrix.value().size();
+            check_rows(node.tc.row_size ? node.tc.matrix_stored_bytes / node.tc.row_size : 0);
         } else {
+            ctx.failures.add(matrix.error());
             note(node, "the Row Matrix allocation did not answer: " + util::format_error(matrix.error()));
         }
         return;
     }
     if (!node.tc.matrix_in_subnode) {
+        check_rows(0);
         return;
     }
+    const auto before_matrix = ctx.failures.total();
     const Result<SubnodeRef> sub =
         find_subnode(node.bid_sub, node.tc.hnid_rows, ctx.blocks, ctx.subnodes, ctx.failures);
     if (!sub.ok()) {
+        ctx.record(before_matrix, sub.error());
         note(node, "the Row Matrix subnode was not found: " + util::format_error(sub.error()));
         return;
     }
     const Result<std::vector<HnFragment>> tree =
         read_data_tree(ctx.blocks, sub.value().bid_data, ctx.profile, ctx.trees, ctx.failures);
     if (!tree.ok()) {
+        ctx.record(before_matrix, tree.error());
         note(node, "the Row Matrix data tree did not resolve: " + util::format_error(tree.error()));
         return;
     }
     node.tc.matrix_blocks = tree.value().size();
-    for (const HnFragment &fragment : tree.value()) {
-        node.tc.matrix_stored_bytes += fragment.block.heap_node().size();
+    uint64_t available = 0;
+    for (size_t index = 0; index < tree.value().size(); ++index) {
+        const auto& block = tree.value()[index].block;
+        const auto bytes = block.heap_node().size();
+        node.tc.matrix_stored_bytes += bytes;
+        if (node.tc.row_size)
+            available += bytes / node.tc.row_size;
+        if (index + 1 < tree.value().size() && bytes != ndb::block_max_cb(ctx.profile))
+            ctx.failures.add(block.block_base, "RowMatrix.block", bytes,
+                             "nonfinal Row Matrix block must be full ([MS-PST] 2.3.4.4)");
     }
+    check_rows(available);
 }
 
 // Opens one node's data block and reads whatever its bClientSig says it is. A block that cannot be read or
@@ -214,13 +257,18 @@ void describe_node(DumpNode &node, Ctx &ctx) {
     }
     if (node.opened == NodeOpen::kNotHeapNode) {
         note(node, "the data block carries no HNHDR");
+        if (classify_missing_heap_node(node.nid) == LtpFindingKind::kDecodeFailure)
+            ctx.failures.add(node.ib_data, "HNHDR", node.nid, node.note);
         return;
     }
+    const auto& first = heap_node.multi_block ? heap_node.fragments.front().block : heap_node.block;
     node.client_sig = heap_node.header.b_client_sig;
-    node.heap_bytes = heap_node.block.heap_node().size();
+    node.heap_bytes = first.heap_node().size();
     node.allocations = heap_node.page_map.c_alloc;
     if (!heap_node.page_map_ok || heap_node.source == nullptr) {
         note(node, "HNPAGEMAP did not decode, so no allocation of this node can be read");
+        ctx.failures.add(first.block_base + heap_node.header.ib_hnpm, "HNPAGEMAP", node.nid,
+                         node.note);
         return;
     }
     if (heap_node.header.b_client_sig == kClientSigPc) {
@@ -230,6 +278,9 @@ void describe_node(DumpNode &node, Ctx &ctx) {
     } else {
         note(node, std::string("bClientSig ") + client_sig_name(heap_node.header.b_client_sig) +
                        ", which is neither a Property Context nor a Table Context");
+        if (nid_type_announces_heap_node(static_cast<uint32_t>(node.nid_type)))
+            ctx.failures.add(first.block_base + kHnClientSigOffset, "HNHDR.bClientSig",
+                             node.client_sig, node.note);
     }
 }
 
@@ -242,7 +293,7 @@ Result<SubtreeDump> dump_subtree(const NidMap &nodes, BlockSource &blocks, ndb::
         return ref.error();
     }
 
-    ndb::FailureLog failures(20);
+    ndb::FailureLog failures(options.max_failures);
     SubtreeDumpOptions limits = options;
     if (limits.max_nodes > kMaxDumpNodes) {
         limits.max_nodes = kMaxDumpNodes;
@@ -263,7 +314,7 @@ Result<SubtreeDump> dump_subtree(const NidMap &nodes, BlockSource &blocks, ndb::
     // own bidData and bidSub, so the same seam describes them all the way down.
     // The frontier is subnodes[index - 1], so the last entry of the list has to be reached at
     // index == size: with a strict `<` here the node appended last never has its own list walked.
-    for (size_t index = 0; index <= dump.subnodes.size() || index == 0; ++index) {
+    for (size_t index = 0; index <= dump.subnodes.size(); ++index) {
         DumpNode &parent = index == 0 ? dump.root : dump.subnodes[index - 1];
         if (parent.bid_sub == 0) {
             continue;
@@ -273,14 +324,16 @@ Result<SubtreeDump> dump_subtree(const NidMap &nodes, BlockSource &blocks, ndb::
             note(parent, "subnode list not enumerated: the depth cap is reached");
             continue;
         }
+        const auto before = ctx.failures.total();
         const Result<std::vector<SubnodeRef>> entries =
             walk_subnode_entries(parent.bid_sub, ctx.blocks, ctx.subnodes, ctx.failures);
         if (!entries.ok()) {
+            ctx.record(before, entries.error());
             note(parent, "subnode BTree: " + util::format_error(entries.error()));
             continue;
         }
         for (const SubnodeRef &entry : entries.value()) {
-            if (dump.subnodes.size() >= limits.max_nodes) {
+            if (dump.subnodes.size() + 1 >= limits.max_nodes) {
                 ctx.capped = true;
                 note(parent, "subnode list cut at the node cap");
                 break;

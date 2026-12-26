@@ -8,6 +8,12 @@
 
 namespace ost2pst::writer {
 
+// Writer policy for method-6 PtypObject data ([MS-PST] 2.3.3.5, libpff
+// "Attachment sub item"). Type 0x09 is inferred from one sample, not in MS-PST
+// or libpff notes. Outlook 16.0.20625.20254 emitted it for two IStorage objects.
+// Do not require this type when extracting objects from other stores.
+constexpr uint32_t kOleStorageNidType = 0x09;
+
 // One subnode a built node needs beyond its own data block: the local NID the HNID that names it
 // carries, and the raw bytes that become the subnode's data ([MS-PST] 2.3.3.2 / 2.3.4.1 / 2.3.4.4).
 struct LocalSubnode {

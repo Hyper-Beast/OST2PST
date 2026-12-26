@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "ost2pst/ndb/btree.h"
 #include "ost2pst/ndb/layout.h"
 #include "ost2pst/ndb/ndb_read.h"
+#include "ost2pst/ndb/probe.h"
 #include "ost2pst/ndb/report.h"
 #include "ost2pst/ndb/trailer.h"
 #include "ost2pst/util/byte_view.h"
@@ -218,6 +220,54 @@ void check_blocks_resolve() {
     TEST_EQ(missing_counters.not_indexed, 1, "not_indexed counted");
 }
 
+void check_damaged_trailer_fields() {
+    namespace ndb = ost2pst::ndb;
+    const auto gold = read_text(golden_path("synthetic-ndb.json"));
+    const auto original = ost2pst::test::read_bytes(fixture_path(kFixture));
+    const auto ib = golden_number(gold, "block_ib_0x10");
+    const auto cb = static_cast<uint16_t>(golden_number(gold, "block_cb_0x10"));
+    const auto trailer =
+        ib + ndb::block_footprint(kProfile, cb) - ndb::block_trailer_size(kProfile);
+    const auto check = [&](uint64_t slot, ErrorKind kind, const char* field) {
+        const auto at = trailer + slot;
+        auto copy = original;
+        copy.at(at) ^= 1;
+        const std::filesystem::path path = fixture_path("ndb_reader_damaged.bin");
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(copy.data()), copy.size());
+        out.close();
+        TEST_CHECK(out.good());
+        auto opened = FileReader::open(path.wstring());
+        TEST_OK(opened, "damaged block fixture");
+        if (!opened.ok())
+            return;
+        auto file = opened.take();
+        FailureLog hidden(0);
+        BTreeWalker walker(kPageTypeBBT, kProfile, &hidden);
+        TEST_OK(walker.walk(file, golden_number(gold, "bbt_ib")), "walk intact index");
+        const auto index = BbtIndex::from_entries(walker.take_entries(), false, true);
+        BlockReadCounters counters;
+        auto strict = read_block(file, kProfile, index, 0x10, counters, hidden);
+        TEST_ERROR(strict, kind, field, "reject bad block even without a display log");
+        if (!strict.ok())
+            TEST_EQ(strict.error().offset, at, "typed error identifies the damaged field");
+        TEST_CHECK(hidden.total() && !hidden.kept());
+        TEST_EQ(counters.data_bytes, 0, "no damaged bytes were returned");
+        auto probe = ndb::probe_file(file, {});
+        TEST_OK(probe, "diagnostic scan continues");
+        if (probe.ok()) {
+            const auto& findings = probe.value().failures;
+            TEST_CHECK(std::any_of(findings.begin(), findings.end(), [&](const auto& f) {
+                return f.field == field && f.offset == at;
+            }));
+        }
+    };
+    check(ndb::kBlockTrailerCbOffset, ErrorKind::kBadField, "BLOCKTRAILER.cb");
+    check(ndb::kBlockTrailerBidOffset, ErrorKind::kBadField, "BLOCKTRAILER.bid");
+    check(ndb::kBlockTrailerWSigOffset, ErrorKind::kBadSignature, "BLOCKTRAILER.wSig");
+    check(ndb::kBlockTrailerCrcOffset, ErrorKind::kBadCrc, "BLOCKTRAILER.dwCRC");
+}
+
 // A file cut inside a block footprint is corrupt, not fatal: the walk keeps going, counts the block
 // it cannot read, and names the absolute offset of the entry that pointed at it.
 void check_truncated_fixture() {
@@ -260,6 +310,24 @@ void check_truncated_fixture() {
         }
     }
     TEST_CHECK(named_the_block);
+
+    const auto check_eof = [](const auto& failures) {
+        bool found = false;
+        for (const auto& failure : failures) {
+            if (failure.field == "ROOT.ibFileEof") {
+                found = true;
+                TEST_EQ(failure.offset,
+                        ost2pst::ndb::kRootOffset + ost2pst::ndb::kRootIbFileEofOffset,
+                        "EOF diagnostic is relative to the file, not the ROOT record");
+            }
+        }
+        TEST_CHECK(found);
+    };
+    check_eof(value.failures);
+    auto probe = ost2pst::ndb::probe_file(file, {});
+    TEST_OK(probe, "probe the truncated fixture");
+    if (probe.ok())
+        check_eof(probe.value().failures);
 
     FailureLog failures(5);
     BTreeWalker walker(kPageTypeBBT, kProfile, &failures);
@@ -343,6 +411,7 @@ int main() {
     check_full_read();
     check_nid_type_histogram();
     check_blocks_resolve();
+    check_damaged_trailer_fields();
     check_truncated_fixture();
     check_options();
     return ost2pst::test::finish("ndb_reader_test");

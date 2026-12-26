@@ -54,13 +54,12 @@ struct BlockReadCounters {
 
 // Resolves a BID through the BBT index, reads its footprint, and checks that the block agrees with
 // the entry that points at it: cb, bid, wSig, and the CRC over exactly cb bytes
-// ([MS-PST] 2.2.2.7.7.3 / 2.2.2.8.1 / 2.2.2.8.2). A mismatch between the two sides is counted and
-// logged and the bytes still come back, because a walk has to keep going; only a BID the index does
-// not hold, a footprint that cannot fit in the file, or an undecodable trailer is returned as an
-// error.
+// ([MS-PST] 2.2.2.7.7.3 / 2.2.2.8.1 / 2.2.2.8.2). Diagnostics count and log mismatches
+// and can inspect the data. Strict reads reject the bytes even when the display log is full.
 util::Result<BlockData> read_indexed_block(const util::FileReader& file, FileProfile profile,
                                            const BbtEntry& entry, bool permuted,
-                                           BlockReadCounters& counters, FailureLog& failures);
+                                           BlockReadCounters& counters, FailureLog& failures,
+                                           bool strict_reads = false);
 util::Result<BlockData> read_block(const util::FileReader& file, FileProfile profile,
                                    const BbtIndex& index, uint64_t bid, BlockReadCounters& counters,
                                    FailureLog& failures);

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -450,7 +451,6 @@ struct ReservedRange {
     uint64_t ib = 0;
     uint64_t cb = 0;
     uint8_t ptype = 0;
-    uint64_t first_amap = 0;
 };
 
 // [MS-PST] 1.3.2.7/8 and 2.2.2.1/7.5.1/7.6.1: initial maps have 128 bytes,
@@ -467,10 +467,10 @@ std::vector<ReservedRange> reserved_pages(uint64_t regions) {
     std::vector<ReservedRange> ranges;
     for (uint64_t region = 0; region < regions; ++region) {
         const uint64_t amap_ib = ndb::kPstAmapFirstOffset + region * amap_interval;
-        ranges.push_back(ReservedRange{amap_ib, page_size, ndb::kPageTypeAMap, region});
+        ranges.push_back(ReservedRange{amap_ib, page_size, ndb::kPageTypeAMap});
         uint64_t next = amap_ib + page_size;
         if (region % kPmapAmapCount == 0) {
-            ranges.push_back(ReservedRange{next, page_size, ndb::kPageTypePMap, region});
+            ranges.push_back(ReservedRange{next, page_size, ndb::kPageTypePMap});
             next += page_size;
         }
         // Placement after this region's AMap/PMap is inferred from one sample,
@@ -479,12 +479,12 @@ std::vector<ReservedRange> reserved_pages(uint64_t regions) {
         // See M6 research/outlook-root-open-failure.md. Map preservation itself
         // is mandatory in [MS-PST] 2.2.2.7.5/6 and 2.6.1.1.2.
         if (region >= kInitialFmapAmaps && (region - kInitialFmapAmaps) % kExternalFmapAmaps == 0) {
-            ranges.push_back(ReservedRange{next, page_size, ndb::kPageTypeFMap, region});
+            ranges.push_back(ReservedRange{next, page_size, ndb::kPageTypeFMap});
             next += page_size;
         }
         if (region >= kInitialFpmapAmaps &&
             (region - kInitialFpmapAmaps) % kExternalFpmapAmaps == 0) {
-            ranges.push_back(ReservedRange{next, page_size, ndb::kPageTypeFPMap, region});
+            ranges.push_back(ReservedRange{next, page_size, ndb::kPageTypeFPMap});
         }
     }
     return ranges;
@@ -696,12 +696,11 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
     // Layout assigned offsets in increasing order separately for fixed pages,
     // blocks and tree pages. Nothing can straddle an AMap page. Consume these
     // three streams a region at a time rather than holding a bitmap for the
-    // entire PST (over 100 MiB alone at 50 GiB). FMap needs only one byte per region.
+    // entire PST (over 100 MiB alone at 50 GiB).
     uint64_t amap_bits_set = 0;
-    std::vector<uint8_t> longest_free(static_cast<size_t>(regions), 0);
     std::vector<uint8_t> region_bits(ndb::page_data_bytes(kProfile));
     size_t fixed = 0, block_slot = 0, tree_page = 0;
-    for (size_t region = 0; region < longest_free.size(); ++region) {
+    for (uint64_t region = 0; region < regions; ++region) {
         const uint64_t base = ndb::kPstAmapFirstOffset + region * amap_interval;
         const uint64_t end = base + amap_interval;
         std::fill(region_bits.begin(), region_bits.end(), uint8_t{0});
@@ -745,26 +744,9 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
             if (!mark(ib, ndb::kPstPageSize))
                 return make_error(ErrorKind::kBadField, "writer.store.amap_layout", ib);
         }
-        unsigned run = 0, longest = 0;
         for (const auto byte : region_bits) {
-            if (byte == 0xff) {
-                amap_bits_set += 8;
-                run = 0;
-            } else if (!byte) {
-                run += 8;
-                longest = std::max(longest, run);
-            } else {
-                for (unsigned bit = 0; bit < 8; ++bit) {
-                    if (byte & (0x80u >> bit)) {
-                        ++amap_bits_set;
-                        run = 0;
-                    } else {
-                        longest = std::max(longest, ++run);
-                    }
-                }
-            }
+            amap_bits_set += std::popcount(byte);
         }
-        longest_free[region] = static_cast<uint8_t>(std::min<unsigned>(longest, UINT8_MAX));
         written = write(base, map_page(ndb::kPageTypeAMap, base, region_bits));
         if (!written.ok())
             return written.error();
@@ -774,19 +756,16 @@ Result<StoreImage> write_store_to(const StoreBlockSource& source,
         return make_error(ErrorKind::kBadField, "writer.store.amap_layout", file_size);
     const uint64_t cb_amap_free =
         (regions * ndb::amap_units(kProfile) - amap_bits_set) * granularity;
+    // [MS-PST] 2.2.2.7.5 and 2.6.1: preserve the legacy maps at their fixed offsets.
+    // Outlook leaves FMap bytes unchanged even as AMaps grow or blocks are freed. Keep
+    // the initial saturated free-run value in every slot, including those beyond EOF.
+    // The external 0xFF fill is inferred from one sample, not in MS-PST or libpff notes.
+    // PMaps advertise no free pages (cbPMapFree=0) and FPMap bits agree.
+    const std::vector<uint8_t> legacy_bits(ndb::page_data_bytes(kProfile), 0xFF);
     for (const auto& page : fixed_pages) {
         if (page.ptype == ndb::kPageTypeAMap)
             continue;
-        std::vector<uint8_t> bits(ndb::page_data_bytes(kProfile), 0xFF);
-        if (page.ptype == ndb::kPageTypeFMap) {
-            // [MS-PST] 2.2.2.7.5.1: each byte is the longest contiguous free
-            // AMap run, capped to one byte. Nonexistent regions offer no space.
-            std::fill(bits.begin(), bits.end(), uint8_t{0});
-            std::copy_n(longest_free.begin() + page.first_amap,
-                        std::min<uint64_t>(bits.size(), regions - page.first_amap), bits.begin());
-        }
-        // PMaps advertise no free pages (cbPMapFree=0); FPMap bits agree.
-        written = write(page.ib, map_page(page.ptype, page.ib, bits));
+        written = write(page.ib, map_page(page.ptype, page.ib, legacy_bits));
         if (!written.ok())
             return written.error();
     }

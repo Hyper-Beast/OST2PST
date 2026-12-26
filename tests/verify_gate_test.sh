@@ -174,9 +174,13 @@ guard_case candidate-is-sample nonzero FAIL "$marker" \
 # 8. CANDIDATE reaches the oracle through an alias rather than the same spelling: a ".." detour, and the
 # same name in another case (Windows names are case-insensitive).
 guard_case candidate-dotdot-alias-of-oracle nonzero FAIL "$marker" \
-    CANDIDATE="$tmp/../verify-gate-test/marker.pst" ORACLE="$marker"
+    CANDIDATE="$tmp/../${tmp##*/}/marker.pst" ORACLE="$marker" OVERWRITE=1
 guard_case candidate-case-alias-of-oracle nonzero FAIL "$marker" \
-    CANDIDATE="$tmp/MARKER.PST" ORACLE="$marker"
+    CANDIDATE="$tmp/MARKER.PST" ORACLE="$marker" OVERWRITE=1
+mkdir "$tmp/sample #1" || exit 1
+cp "$sample" "$tmp/sample #1/input.pst" || exit 1
+guard_case candidate-hash-directory zero PASS "$tmp/sample #1/input.pst" \
+    OST2PST_SAMPLE="$tmp/sample #1/input.pst" CANDIDATE="$tmp/sample #1/output.pst"
 
 # 9. An existing output this script does not own survives the run. OVERWRITE=1 is what authorizes the
 # replace, and then it goes through the CLI's --force instead of a delete.
@@ -194,6 +198,14 @@ fi
 # IPM_SUBTREE (0x8022) is a folder with no messages, so the 50-message / 5-attachment floor is lowered to
 # 0 in the two cases that exercise the plumbing; the floor itself gets its own case.
 assert_summary generate-fails "subset convert" "NOT VERIFIED"
+
+# An explicit subset output is not the default gate-owned path.
+run_case subset-existing-kept nonzero "subset convert" FAIL \
+    SUBSET_FOLDER=0x8022 SUBSET_CANDIDATE="$marker" OVERWRITE=0
+if ! printf 'USER DATA KEEP' | cmp -s - "$marker"; then
+    echo "  CASE subset-existing-kept: an unowned subset destination was overwritten"
+    failures=$((failures + 1))
+fi
 
 run_case subset-folder-missing nonzero "subset convert" FAIL \
     SUBSET_FOLDER=0x9999 SUBSET_CANDIDATE="$tmp/subset-missing.pst"

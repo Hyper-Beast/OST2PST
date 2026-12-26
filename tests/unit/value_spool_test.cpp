@@ -8,6 +8,7 @@
 
 #include "ost2pst/util/value_spool.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -130,8 +131,7 @@ void check_capture() {
                ErrorKind::kIo, "test.scratch_write", "producer cannot hide a consumer failure");
 }
 void check_temporary_lifetime() {
-    const auto path = std::filesystem::temp_directory_path() / "ost2pst_value_spool_lifetime.tmp";
-    std::filesystem::remove(path);
+    const auto path = ost2pst::test::temp_path("ost2pst_value_spool_lifetime.tmp");
     {
         auto opened = FileWriter::create_temporary(path.wstring());
         TEST_OK(opened, "exclusive delete-on-close file");

@@ -897,6 +897,8 @@ void test_utf8() {
     astral.push_back(static_cast<char16_t>(0xD83D));
     astral.push_back(static_cast<char16_t>(0xDE00));
     TEST_STR(name_id_utf8(astral), "\xf0\x9f\x98\x80", "a name with a surrogate pair");
+    TEST_STR(name_id_utf8({astral[0], u'!', astral[1]}), "\xef\xbf\xbd!\xef\xbf\xbd",
+             "isolated UTF-16 surrogates never reach a UTF-8 report");
     TEST_STR(name_id_utf8(std::u16string()), "", "an empty name");
 }
 

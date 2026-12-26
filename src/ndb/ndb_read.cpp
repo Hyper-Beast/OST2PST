@@ -67,6 +67,9 @@ Result<NdbReadReport> read_ndb(const util::FileReader &file, const NdbReadOption
         return profile.error();
     }
     report.profile = profile.value();
+    const auto geometry = validate_profile_version(report.profile, report.header.w_ver);
+    if (!geometry.ok())
+        return geometry.error();
     report.profile_evidence = std::string(file_profile_name(report.profile)) + ": the root BBT page at " +
                               hex64(report.header.root.bbt_bref.ib) + " has a valid trailer and dwCRC at " +
                               std::to_string(page_size(report.profile)) + "-byte pages";
@@ -76,7 +79,7 @@ Result<NdbReadReport> read_ndb(const util::FileReader &file, const NdbReadOption
 
     counters.file_eof_matches_size = report.header.root.ib_file_eof == file.size();
     if (!counters.file_eof_matches_size) {
-        failures.add(kHeaderOffset + kRootIbFileEofOffset, "ROOT.ibFileEof",
+        failures.add(kRootOffset + kRootIbFileEofOffset, "ROOT.ibFileEof",
                      report.header.root.ib_file_eof, "file size is " + std::to_string(file.size()));
     }
 

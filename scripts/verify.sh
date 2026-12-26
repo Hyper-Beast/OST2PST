@@ -14,7 +14,7 @@
 #   SUBSET_FOLDER / SUBSET_MAX / SUBSET_CANDIDATE (the folder to convert, its message cap and the store it
 #   writes), LOGDIR (where
 # the gate logs go, so an injected-fault run cannot overwrite the accepted ones), OVERWRITE (authorize
-# replacing a CANDIDATE this script does not own), STRICT.
+# replacing a CANDIDATE or SUBSET_CANDIDATE this script does not own), STRICT.
 # OST2PST_GATE_META=1 is only for injected fault tests: it excludes the repeated truncation label
 # and records unit coverage NOT VERIFIED. Normal/strict acceptance retains the whole corpus.
 set -uo pipefail
@@ -42,16 +42,13 @@ report=()
 
 record() { report+=("$1|$2"); }
 
-# The toolchain only exists inside VsDevCmd, which means cmd.exe. Git Bash and WSL bash reach it
-# differently, and MSYS rewrites a bare /c into a drive letter, so the slash count depends on the shell.
+# Git Bash and WSL reach the VS developer command prompt differently.
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
     CMD_BIN=cmd
-    CMD_SLASH='//c'
     ;;
 *)
     CMD_BIN=/mnt/c/Windows/System32/cmd.exe
-    CMD_SLASH='/c'
     ;;
 esac
 if ! command -v "$CMD_BIN" >/dev/null 2>&1 && [ ! -x "$CMD_BIN" ]; then
@@ -59,9 +56,9 @@ if ! command -v "$CMD_BIN" >/dev/null 2>&1 && [ ! -x "$CMD_BIN" ]; then
 fi
 
 dev() { # run a command inside the VS dev environment
-    # scripts/dev.cmd sets VsDevCmd plus CMAKE_GENERATOR/PLATFORM, so no nested quoting here.
+    # Preserve argument boundaries and prevent MSYS from treating /c and cl switches as paths.
     [ -n "$CMD_BIN" ] || return 127
-    "$CMD_BIN" "$CMD_SLASH" "scripts\dev.cmd $1"
+    MSYS2_ARG_CONV_EXCL='*' "$CMD_BIN" /c 'scripts\dev.cmd' "$@"
 }
 
 win_path() { # libpff tools refuse a \\?\-prefixed POSIX path, so hand them a Windows one.
@@ -124,7 +121,7 @@ path_key() { # one key per path, for the read-only input checks below: the physi
     # name in lower case (Windows names are case-insensitive), plus device:inode when the file exists, so a
     # link or a path alias that reaches the same file produces the same key. Without a path helper the
     # drive-letter form cannot be resolved, and the caller treats that as "cannot prove", never as "safe".
-    local path="$1" absolute base dir physical inode key
+    local path="$1" absolute base dir physical inode='' key
     [ -n "$path" ] || return 1
     absolute=$(to_posix "$path") || return 1
     case "$absolute" in
@@ -142,21 +139,17 @@ path_key() { # one key per path, for the read-only input checks below: the physi
     key=$(printf '%s' "$physical/$base" | tr 'A-Z' 'a-z')
     if [ -e "$physical/$base" ]; then
         inode=$(stat -c '%d:%i' "$physical/$base" 2>/dev/null) || inode=''
-        [ -n "$inode" ] && key="$key#$inode"
     fi
-    printf '%s\n' "$key"
+    # A path itself can contain '#'. Keep the final separator even for a new output.
+    printf '%s#%s\n' "$key" "$inode"
 }
 
 same_file() { # do two path_key keys name the same file? Same path, or the same device:inode when both exist.
-    local left="$1" right="$2" left_path="${1%%#*}" right_path="${2%%#*}"
+    local left_path="${1%#*}" right_path="${2%#*}" left_id="${1##*#}" right_id="${2##*#}"
     if [ "$left_path" = "$right_path" ]; then
         return 0
     fi
-    if [ "$left" != "$left_path" ] && [ "$right" != "$right_path" ] &&
-        [ "${left#*#}" = "${right#*#}" ]; then
-        return 0
-    fi
-    return 1
+    [ -n "$left_id" ] && [ "$left_id" = "$right_id" ]
 }
 
 # Exporters run inside BUILD. Resolve the tool from the repository, regardless of BUILD depth.
@@ -179,7 +172,7 @@ if oracle_key=$(path_key "$ORACLE"); then
     readonly_inputs+=("ORACLE|$oracle_key")
 fi
 default_candidate_key=$(path_key "$BUILD/m4-empty.pst") || default_candidate_key=''
-default_subset_candidate_key=$(path_key "$SUBSET_CANDIDATE") || default_subset_candidate_key=''
+default_subset_candidate_key=$(path_key "$BUILD/m5-subset.pst") || default_subset_candidate_key=''
 
 # One canonical line per folder: "<display path>|<sub-folders>|<messages>|<associated>". The display path
 # is built from the indentation, so a folder hanging off the wrong parent produces a different line, and
@@ -241,17 +234,24 @@ if [ -z "$CMD_BIN" ]; then
     echo "cmd.exe not reachable from this shell; set CMD_BIN"
     record "build" "NOT VERIFIED"
     record "unit tests" "NOT VERIFIED"
-elif dev "cmake -S . -B $BUILD" && dev "cmake --build $BUILD --config $CONFIG"; then
+elif dev cmake -S . -B "$BUILD" && dev cmake --build "$BUILD" --config "$CONFIG"; then
     record "build" PASS
     echo "== unit tests"
     # verify_gate_test is this script's own meta-test: running it here would make verify.sh call itself
     # through CTest. The full CTest run (and the batch acceptance) is where it runs.
-    test_scope=""
+    test_scope=()
     if [ "${OST2PST_GATE_META:-0}" = 1 ]; then
-        test_scope="-LE truncation"
+        test_scope=(-LE truncation)
         echo "Injected meta-test scope: truncation corpus belongs to outer CTest; unit coverage is partial"
     fi
-    if dev "ctest --test-dir $BUILD -C $CONFIG --output-on-failure -E verify_gate_test $test_scope"; then
+    # CTest normally exits zero when no tests exist. An old CTestTestfile can
+    # also survive a reconfigure with BUILD_TESTING disabled.
+    if [ ! -f "$BUILD/CTestTestfile.cmake" ] ||
+       grep -Eiq '^BUILD_TESTING:BOOL=(OFF|FALSE|NO|N|0)[[:space:]]*$' "$BUILD/CMakeCache.txt"; then
+        echo "Tests are not configured for $BUILD"
+        record "unit tests" "NOT VERIFIED"
+    elif dev ctest --test-dir "$BUILD" -C "$CONFIG" --output-on-failure --no-tests=error \
+            -E verify_gate_test "${test_scope[@]}"; then
         if [ "${OST2PST_GATE_META:-0}" = 1 ]; then
             record "unit tests" "NOT VERIFIED"
         else
@@ -422,8 +422,8 @@ else
         libs+=("$LIBPFF/$name.lib")
     done
     # Everything below ran, so every failure in it is a FAIL, never NOT VERIFIED.
-    if ! dev "cl /nologo /EHsc /MD /O2 /I third_party\libpff\include /I third_party\libpff\libpff \
-            $PROBE_SRC /Fe:$BUILD\m4_libpff_probe.exe /Fo:$BUILD\m4_libpff_probe_ /link ${libs[*]}"; then
+    if ! dev cl /nologo /EHsc /MD /O2 /I 'third_party\libpff\include' /I 'third_party\libpff\libpff' \
+            "$PROBE_SRC" "/Fe:$BUILD\m4_libpff_probe.exe" "/Fo:$BUILD\m4_libpff_probe_" /link "${libs[@]}"; then
         echo "the libpff tree probe did not compile"
         record "libpff tree vs ltp" FAIL
     elif ! cp "$LIBPFF/libpff.dll" "$BUILD/libpff.dll"; then

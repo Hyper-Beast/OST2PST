@@ -12,6 +12,7 @@
 #include "ost2pst/writer/pc.h"
 #include "ost2pst/writer/tc.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 using namespace ost2pst;
@@ -174,7 +175,7 @@ void inspect(writer::StorePlan plan, const std::function<void(const msg::SubsetM
     TEST_OK(image, "synthetic store");
     if (!image.ok())
         return;
-    auto path = std::filesystem::temp_directory_path() / "ost2pst_conversion_regressions.pst";
+    auto path = ost2pst::test::temp_path("ost2pst_conversion_regressions.pst");
     {
         std::ofstream file(path, std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char*>(image.value().bytes.data()),

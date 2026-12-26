@@ -26,6 +26,7 @@
 #include "ost2pst/util/file_reader.h"
 #include "ost2pst/writer/store.h"
 
+#include "test_scratch.h"
 #include "test_support.h"
 
 namespace {
@@ -53,11 +54,7 @@ constexpr uint64_t kAmapInterval = ndb::amap_interval(kProfile);
 
 const char* kTempName = "ost2pst_writer_store_test.pst";
 
-std::filesystem::path temp_path(const char* name) {
-    std::filesystem::path path = std::filesystem::temp_directory_path();
-    path /= name;
-    return path;
-}
+using ost2pst::test::temp_path;
 
 // Deterministic block bytes, so a comparison that fails says which byte differs.
 std::vector<uint8_t> payload(uint64_t seed, size_t cb) {

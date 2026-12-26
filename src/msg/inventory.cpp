@@ -27,6 +27,7 @@
 #include "ost2pst/ltp/hn.h"
 #include "ost2pst/ltp/hn_block.h"
 #include "ost2pst/ltp/layout.h"
+#include "ost2pst/ltp/name_id.h"
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/ltp/node_value.h"
 #include "ost2pst/ltp/pc.h"
@@ -338,32 +339,6 @@ bool is_lzfu(util::ByteView bytes) {
     }
     return bytes.data()[8] == 'L' && bytes.data()[9] == 'Z' && bytes.data()[10] == 'F' &&
            bytes.data()[11] == 'u';
-}
-
-// UTF-16LE to UTF-8, only so a sample line can name an attachment the way a file system does.
-std::string utf16le_to_utf8(util::ByteView bytes) {
-    std::string text;
-    for (uint64_t offset = 0; offset + 1 < bytes.size(); offset += 2) {
-        util::Result<uint16_t> unit = bytes.u16(offset);
-        if (!unit.ok()) {
-            break;
-        }
-        const uint32_t code = unit.value();
-        if (code == 0) {
-            break;
-        }
-        if (code < 0x80) {
-            text += static_cast<char>(code);
-        } else if (code < 0x800) {
-            text += static_cast<char>(0xC0u | (code >> 6));
-            text += static_cast<char>(0x80u | (code & 0x3Fu));
-        } else {
-            text += static_cast<char>(0xE0u | (code >> 12));
-            text += static_cast<char>(0x80u | ((code >> 6) & 0x3Fu));
-            text += static_cast<char>(0x80u | (code & 0x3Fu));
-        }
-    }
-    return text;
 }
 
 // One pass over the census. The scanner owns nothing but counters: the NID map, the block source and the
@@ -1062,7 +1037,8 @@ void Scanner::scan_message(uint64_t nid, uint64_t bid_data, uint64_t bid_sub, ui
                 // text so a sample line can name the attachment, and says what the payload verdict was.
                 const util::Result<util::ByteView> name_bytes =
                     payload_values.value(attachment_values.find(kTagAttachFilename)->second.value_hnid);
-                const std::string name = name_bytes.ok() ? utf16le_to_utf8(name_bytes.value()) : "<unreadable>";
+                const std::string name =
+                    name_bytes.ok() ? ltp::display_utf16le(name_bytes.value()) : "<unreadable>";
                 attachments.samples.push_back(path + " attachment 0x" +
                                              hex_u64(ltp::subnode_nid_key(match->nid)) + " 0x0E20=" +
                                              std::to_string(size_value) + " name " + name + " payload " +

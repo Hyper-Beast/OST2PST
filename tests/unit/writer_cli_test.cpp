@@ -14,6 +14,7 @@
 
 #include "ost2pst/ltp/node_open.h"
 #include "ost2pst/msg/mailbox.h"
+#include "ost2pst/msg/pst_consistency.h"
 #include "ost2pst/msg/subset.h"
 #include "ost2pst/ndb/layout.h"
 #include "ost2pst/util/byte_view.h"
@@ -41,12 +42,12 @@ struct Run {
 
 Run run_cli(const std::string& arguments) {
     const std::string log = "writer_cli_run.out";
-    // Unquoted on purpose: cmd /c merges quoted tokens when the line has more than two quote pairs.
-    // Neither the executable path nor these fixture names contain a space.
-    const std::string command =
-        std::string(OST2PST_OST2PST_EXE) + " " + arguments + " > " + log + " 2>&1";
+    // cmd /c consumes the outer quotes. Keep the executable quoted inside them.
+    const std::string tail = " " + arguments + " > " + log + " 2>&1";
+    const std::wstring command =
+        L"\"\"" OST2PST_OST2PST_EXE L"\"" + std::wstring(tail.begin(), tail.end()) + L"\"";
     Run run;
-    run.code = std::system(command.c_str());
+    run.code = _wsystem(command.c_str());
     run.output = ost2pst::test::read_text(log);
     std::remove(log.c_str());
     return run;
@@ -413,25 +414,42 @@ void test_attachment_payload_failure_and_absence() {
             expect_text(good, "1 objects read, 1 written, 1");
             continue;
         }
-        if (empty_object) {
-            auto result = read_subset(output);
-            TEST_CHECK(result.attachments_opaque == 1 && !result.messages.empty() &&
-                       !result.messages.front().attachments.empty() &&
-                       result.messages.front().attachments.front().object_data_read &&
-                       result.messages.front().attachments.front().object_data.empty());
-            continue;
-        }
-        expect_text(good, "57 bytes read from the source, 57 written");
+        if (!empty_object)
+            expect_text(good, "57 bytes read from the source, 57 written");
         if (method == 6) {
-            const auto reread = read_subset(output);
+            auto reread = read_subset(output);
             TEST_EQ(reread.attachments_opaque, 1, "method 6 survives the complete CLI conversion");
             TEST_CHECK(!reread.messages.empty() && !reread.messages.front().attachments.empty());
             if (!reread.messages.empty() && !reread.messages.front().attachments.empty()) {
-                const auto& object = reread.messages.front().attachments.front();
+                auto& converted = reread.messages.front();
+                auto& object = converted.attachments.front();
                 TEST_CHECK(object.object_data_read && !object.embedded_read);
-                TEST_CHECK(object.object_data == blob(57, 0x5A));
+                TEST_CHECK(object.object_data == blob(empty_object ? 0 : 57, 0x5A));
+                // The Outlook IStorage fixture has a separate OLE subnode. The size also
+                // counts the three Integer32 properties (size, method and rendering position).
+                TEST_EQ(ost2pst::ltp::nid_type(object.object_nid), 0x09, "Outlook OLE storage");
+                TEST_EQ(object.object_ul_size, object.object_data.size(), "object byte count");
+                TEST_EQ(object.declared_bytes, object.object_data.size() + 12,
+                        "OLE attachment size");
+                TEST_OK(ost2pst::msg::verify_attachment_metadata(converted),
+                        "OLE projected metadata");
+                ++object.declared_bytes;
+                auto stale = ost2pst::msg::verify_attachment_metadata(converted);
+                TEST_CHECK(!stale.ok() && stale.error().field == "attachment.size");
+                --object.declared_bytes;
+                ++object.object_ul_size;
+                auto wrong_length = ost2pst::msg::verify_attachment_metadata(converted);
+                TEST_CHECK(!wrong_length.ok() && wrong_length.error().field == "PtypObject.ulSize");
+                --object.object_ul_size;
+                object.object_nid =
+                    static_cast<uint32_t>(ost2pst::ltp::make_nid(1, ost2pst::ltp::kNidTypeLtp));
+                auto invalid = ost2pst::msg::verify_attachment_metadata(converted);
+                TEST_CHECK(!invalid.ok() && invalid.error().field == "attachment.ole_nid");
             }
+            TEST_EQ(run_cli("--verify " + output).code, kExitOk, "valid OLE reference");
         }
+        if (empty_object)
+            continue;
 
         // [MS-PST] 2.3.3: PC leaf records start with wPropId/wPropType followed by dwValueHnid.
         // This synthetic store has exactly one binary 0x3701. Replace its reference with an

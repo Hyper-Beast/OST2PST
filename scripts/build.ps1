@@ -1,4 +1,4 @@
-# Build and test with the VS 2022 installation discovered by scripts/dev.cmd.
+# Build and test with the Visual Studio installation discovered by scripts/dev.cmd.
 param(
     [ValidateSet('Debug', 'Release')] [string] $Config = 'Release',
     [string] $BuildDir = 'build',
@@ -14,11 +14,11 @@ function Invoke-DevCmd {
 }
 Push-Location $repo
 try {
-    Invoke-DevCmd "cmake -S . -B `"$BuildDir`" -G `"Visual Studio 17 2022`" -A x64"
+    Invoke-DevCmd "cmake -S . -B `"$BuildDir`" -A x64"
     if (-not $ConfigureOnly) {
         Invoke-DevCmd "cmake --build `"$BuildDir`" --config $Config --parallel 4"
         if (-not $SkipTests) {
-            Invoke-DevCmd "ctest --test-dir `"$BuildDir`" -C $Config --output-on-failure"
+            Invoke-DevCmd "ctest --test-dir `"$BuildDir`" -C $Config --output-on-failure --no-tests=error"
         }
     }
 } finally { Pop-Location }

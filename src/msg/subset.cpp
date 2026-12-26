@@ -102,30 +102,6 @@ std::string hex_u64(uint64_t value) {
     return text;
 }
 
-// Every string value in a Unicode PST is UTF-16LE and terminated ([MS-PST] 2.3.3.6, 2.4.7.4); the
-// report prints UTF-8 up to that terminator, because the terminator is not part of the string.
-std::string utf16le_to_utf8(ByteView bytes) {
-    std::string out;
-    for (size_t offset = 0; offset + 1 < bytes.size(); offset += 2) {
-        const uint32_t unit =
-            bytes.data()[offset] | (static_cast<uint32_t>(bytes.data()[offset + 1]) << 8);
-        if (unit == 0) {
-            break;
-        }
-        if (unit < 0x80) {
-            out += static_cast<char>(unit);
-        } else if (unit < 0x800) {
-            out += static_cast<char>(0xC0 | (unit >> 6));
-            out += static_cast<char>(0x80 | (unit & 0x3F));
-        } else {
-            out += static_cast<char>(0xE0 | (unit >> 12));
-            out += static_cast<char>(0x80 | ((unit >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (unit & 0x3F));
-        }
-    }
-    return out;
-}
-
 uint64_t le_u32(const std::vector<uint8_t>& bytes) {
     return static_cast<uint64_t>(bytes[0]) | (static_cast<uint64_t>(bytes[1]) << 8) |
            (static_cast<uint64_t>(bytes[2]) << 16) | (static_cast<uint64_t>(bytes[3]) << 24);
@@ -140,9 +116,33 @@ void append_note(std::string& note, const std::string& text) {
     note += text;
 }
 
+// Node and tree walkers can continue after a bad block. Preserve the original
+// diagnostic and any later I/O failure even when the display log is full.
+class TrackedBlocks final : public ltp::BlockSource {
+  public:
+    TrackedBlocks(ltp::BlockSource& source, SubsetReport& report)
+        : source_(source), report_(report) {}
+    Result<ltp::BlockBytes> block(uint64_t bid) override {
+        auto result = source_.block(bid);
+        if (!result.ok()) {
+            if (!report_.block_error)
+                report_.block_error = result.error();
+            if (result.error().kind == util::ErrorKind::kIo && !report_.fatal_io)
+                report_.fatal_io = result.error();
+            if (result.error().kind == util::ErrorKind::kUnsupported)
+                report_.unsupported_values = true;
+        }
+        return result;
+    }
+
+  private:
+    ltp::BlockSource& source_;
+    SubsetReport& report_;
+};
+
 struct Ctx {
     const ltp::LtpReadReport& census;
-    ltp::BlockSource& blocks;
+    TrackedBlocks blocks;
     const SubsetOptions& options;
     SubsetReport& report;
     // Counters for the targeted opens this extractor does, kept apart from the census that produced
@@ -158,7 +158,7 @@ struct Ctx {
 
     Ctx(const ltp::LtpReadReport& census, ltp::BlockSource& blocks, const SubsetOptions& options,
         SubsetReport& report)
-        : census(census), blocks(blocks), options(options), report(report), failures(20),
+        : census(census), blocks(blocks, report), options(options), report(report), failures(20),
           metadata(options.workspace_budget) {}
 
     util::ByteBudget* workspace() { return options.spool ? &metadata : nullptr; }
@@ -1190,6 +1190,17 @@ void build_message(Ctx& ctx, const ltp::NodeRef& node, SubsetMessage& message, u
     }
 }
 
+Result<ltp::NodeRef> find_folder(const ltp::LtpReadReport& census, uint64_t nid) {
+    auto node = census.nodes.node(nid);
+    if (!node.ok())
+        return node.error();
+    const auto type = ltp::nid_type(nid);
+    if (type != ltp::kNidTypeNormalFolder)
+        return util::make_error(util::ErrorKind::kBadField, "msg.extract.folder_kind", nid, type,
+                                "folder extraction requires an actual Folder object");
+    return node;
+}
+
 // The Folder object itself: its Property Context, and the display name [MS-PST] 2.4.4.1.1 says it
 // MUST carry.
 void build_folder(Ctx& ctx, const ltp::NodeRef& node, SubsetFolder& folder) {
@@ -1228,9 +1239,10 @@ void build_folder(Ctx& ctx, const ltp::NodeRef& node, SubsetFolder& folder) {
                     folder.pc_read = false;
                     return;
                 }
-                folder.name = utf16le_to_utf8(ByteView(bytes.data(), bytes.size(), 0));
+                folder.name = ltp::display_utf16le(ByteView(bytes.data(), bytes.size(), 0));
             } else {
-                folder.name = utf16le_to_utf8(ByteView(value.bytes.data(), value.bytes.size(), 0));
+                folder.name =
+                    ltp::display_utf16le(ByteView(value.bytes.data(), value.bytes.size(), 0));
             }
         }
     }
@@ -1244,7 +1256,7 @@ void build_folder(Ctx& ctx, const ltp::NodeRef& node, SubsetFolder& folder) {
 
 Result<SubsetReport> build_subset(const ltp::LtpReadReport& census, ltp::BlockSource& blocks,
                                   uint64_t folder_nid, const SubsetOptions& options) {
-    const Result<ltp::NodeRef> folder_node = census.nodes.node(folder_nid);
+    const Result<ltp::NodeRef> folder_node = find_folder(census, folder_nid);
     if (!folder_node.ok()) {
         return folder_node.error();
     }
@@ -1340,13 +1352,9 @@ Result<SubsetReport> extract_item(const ltp::LtpReadReport& census, ltp::BlockSo
 
 Result<SubsetReport> extract_folder(const ltp::LtpReadReport& census, ltp::BlockSource& blocks,
                                     uint64_t folder_nid, const SubsetOptions& options) {
-    auto node = census.nodes.node(folder_nid);
+    auto node = find_folder(census, folder_nid);
     if (!node.ok())
         return node.error();
-    if (ltp::nid_type(folder_nid) != ltp::kNidTypeNormalFolder) {
-        return util::make_error(util::ErrorKind::kBadField, "msg.extract.folder_kind", folder_nid,
-                                0, "folder extraction requires an actual Folder object");
-    }
     SubsetReport report;
     Ctx ctx(census, blocks, options, report);
     build_folder(ctx, node.value(), report.folder);

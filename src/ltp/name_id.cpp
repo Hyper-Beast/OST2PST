@@ -637,17 +637,23 @@ std::string name_id_guid_text(const std::vector<uint8_t>& guid) {
     return text;
 }
 
-std::string name_id_utf8(const std::u16string& name) {
+namespace {
+template <typename ReadUnit>
+std::string display_utf16(size_t count, ReadUnit read, bool stop_at_nul) {
     std::string text;
-    for (size_t index = 0; index < name.size(); ++index) {
-        uint32_t code = static_cast<uint16_t>(name[index]);
-        if (code >= 0xD800 && code <= 0xDBFF && index + 1 < name.size()) {
-            const uint32_t low = static_cast<uint16_t>(name[index + 1]);
+    for (size_t index = 0; index < count; ++index) {
+        uint32_t code = read(index);
+        if (stop_at_nul && code == 0)
+            break;
+        if (code >= 0xD800 && code <= 0xDBFF && index + 1 < count) {
+            const uint32_t low = read(index + 1);
             if (low >= 0xDC00 && low <= 0xDFFF) {
                 code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                 ++index;
             }
         }
+        if (code >= 0xD800 && code <= 0xDFFF)
+            code = 0xFFFD;
         if (code < 0x80) {
             text.push_back(static_cast<char>(code));
         } else if (code < 0x800) {
@@ -665,6 +671,21 @@ std::string name_id_utf8(const std::u16string& name) {
         }
     }
     return text;
+}
+} // namespace
+
+std::string name_id_utf8(const std::u16string& name) {
+    return display_utf16(name.size(), [&](size_t index) { return name[index]; }, false);
+}
+
+std::string display_utf16le(ByteView bytes) {
+    return display_utf16(
+        bytes.size() / 2,
+        [&](size_t index) {
+            const auto* unit = bytes.data() + 2 * index;
+            return static_cast<uint16_t>(unit[0] | (unit[1] << 8));
+        },
+        true);
 }
 
 } // namespace ost2pst::ltp
