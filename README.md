@@ -89,8 +89,10 @@ structures, gaps in the source and skipped items.
 ## Build from source and test
 
 Use Windows x64, Visual Studio 2022 **Desktop development with C++** (C++20) and CMake 3.22+.
+For Visual Studio 2026, use its bundled CMake with the Visual Studio 18 generator.
 Tests require Python 3.8+. To skip them, configure with `-DBUILD_TESTING=OFF`.
-`scripts/dev.cmd` finds Visual Studio or Build Tools via `vswhere`. Set `VSCDEV_BAT` for a custom installation.
+`scripts/dev.cmd` finds Visual Studio or Build Tools via `vswhere`, preferring 2022 when both
+versions are installed. Set `VSCDEV_BAT` for a custom installation.
 
 ```bat
 scripts\dev.cmd cmake -S . -B build -A x64
@@ -121,6 +123,20 @@ to overwrite an existing folder or archive. The executable runs both the wizard 
 without a separate .NET or VC++ runtime installation. The wizard starts the same executable
 in a background process for conversion. Its DPI APIs require Windows 10 1607 or later.
 Native testing used Windows 11 x64. See the [Store MSIX build instructions](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
+
+## Changes in 1.3.0.0
+
+- Fixed an issue that could hide OLE attachments in Outlook. If an earlier export
+  is missing these attachments, convert the original OST copy to a new PST.
+- Improved checks for damaged source blocks, attachment references and attachment
+  sizes. Folder export stops before replacing a destination when a required block
+  fails validation.
+- Fixed archive deduplication and resume handling, wizard completion messages,
+  high-DPI layout and command-line handling of Unicode paths.
+
+SCANPST can still report block reference findings after Outlook writes to a PST.
+Keep the original OST and test a separate copy of the output. Finish interrupted
+conversions with the original executable, paths and options before upgrading.
 
 ## Changes in 1.2.9.0
 
@@ -183,6 +199,16 @@ build\Release\ostinfo.exe --inventory "C:\Mail\source.ost"
 Run `OST2PST.exe --help` for all options, including empty-store generation and folder selection.
 For a new full conversion, `--allow-low-space` lets you proceed despite the
 [disk space warning](#wizard-settings-and-disk-space).
+
+Use `--force` only with `--empty` or `--folder`. For folder selection, supply a normal
+folder ID in decimal or with a hexadecimal `0x` prefix. Leading zeros alone still mean
+decimal. The folder export defaults to 64 messages. Use `--max-messages` to set a
+different positive limit. Choose one diagnostic action per `ostinfo` invocation.
+
+If a source block fails its integrity check, folder export stops before replacing the
+destination. Full conversion can skip a damaged message and publish the readable ones
+with an incomplete report. Damage that prevents reading the folder hierarchy stops
+publication. Use `--verify` to check blocks outside the selected content.
 
 ### Exit codes and reports
 
@@ -247,11 +273,14 @@ and pages, the free-byte total, block reference counts and the normal and associ
 rows against message IDs, parents, flags, projected sizes and conversation indexes
 when that column exists. It compares hierarchy rows
 with child folder properties such as names, classes and counts. For top-level messages it
-checks attachment row IDs and projected Unicode filenames and MIME types. Full conversion also checks
+checks attachment row IDs, projected Unicode filenames and MIME types, and the known
+incompatible OLE storage reference produced by older builds. Full conversion also checks
 the fresh layout and attachment metadata before publication. These checks do not compare all
 source content or prove Outlook compatibility.
 
-If Outlook reports errors, see [Outlook compatibility mode](#outlook-compatibility-mode-in-1260).
+If verification reports `attachment.ole_nid`, convert the original OST again with this build
+and a new output path. The OLE storage fix applies in both conversion modes.
+For other Outlook errors, see [Outlook compatibility mode](#outlook-compatibility-mode).
 Run SCANPST on a local copy of the new PST without repair before opening it in Outlook.
 Keep the scan log, aggregate report and exact Outlook error separate. Redact private paths
 and identifiers before sharing diagnostics.
