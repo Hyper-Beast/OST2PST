@@ -24,6 +24,7 @@ Result<ltp::LtpReadReport> index_source(const FileReader& file) {
     options.scan_blocks = false;
     options.build_folders = false;
     options.index_workspace_budget = cli::kFullIndexWorkspaceBudget;
+    options.strict_block_reads = true;
     auto read = ltp::read_ltp(file, options);
     if (read.ok() && read.value().refusal)
         return *read.value().refusal;
@@ -78,12 +79,13 @@ struct Digest {
     }
 };
 bool complete(const msg::SubsetReport& r) {
-    return r.messages_read == 1 && r.messages.size() == 1 && r.messages.front().pc_read &&
-           r.messages.front().subnodes_complete && !r.unreadable_values && !r.named_unresolved &&
-           !r.recipient_table_failures && !r.attachment_table_failures &&
-           !r.attachment_pc_failures && !r.rows_without_cells && !r.subnode_walk_failures &&
-           !r.subnode_walks_incomplete && !r.row_index_walks_incomplete && !r.matrix_short_blocks &&
-           !r.capped && !r.attachments_with_unread_object && !r.unsupported_values;
+    return !r.block_error && r.messages_read == 1 && r.messages.size() == 1 &&
+           r.messages.front().pc_read && r.messages.front().subnodes_complete &&
+           !r.unreadable_values && !r.named_unresolved && !r.recipient_table_failures &&
+           !r.attachment_table_failures && !r.attachment_pc_failures && !r.rows_without_cells &&
+           !r.subnode_walk_failures && !r.subnode_walks_incomplete &&
+           !r.row_index_walks_incomplete && !r.matrix_short_blocks && !r.capped &&
+           !r.attachments_with_unread_object && !r.unsupported_values;
 }
 Result<std::string> fingerprint(const msg::SubsetReport& r) {
     // No inference from subject, message ID or name. Unknown object forms and
@@ -192,7 +194,7 @@ struct ItemHeader {
 };
 } // namespace
 Status ItemList::append(const Item& m) {
-    if (m.sender.size() > 131073 || m.fingerprint.size() > 64)
+    if (m.sender.size() > 131073 || (!m.fingerprint.empty() && m.fingerprint.size() != 64))
         return bad("archive.metadata_limit", m.nid);
     ItemHeader h{m.delivery,
                  m.bytes,
@@ -283,6 +285,8 @@ Result<Source> inspect(const FileReader& file, const std::wstring& scratch, bool
             return *r.fatal_io;
         if (r.workspace_error)
             return *r.workspace_error;
+        if (r.block_error)
+            return *r.block_error;
         if (!r.folder.pc_read || r.unreadable_values || r.named_unresolved)
             return bad("archive.folder", f.source_nid);
         auto emitted = msg::build_emit_folder(r.folder, m.registry);
@@ -326,7 +330,14 @@ Result<Source> inspect(const FileReader& file, const std::wstring& scratch, bool
     return result;
 }
 
-Result<Sha256Digest> identity(const Plan& p) {
+namespace {
+using ItemKey = std::pair<size_t, uint32_t>;
+struct Selections {
+    std::vector<std::set<uint32_t>> pending;
+    std::map<ItemKey, std::string> fingerprints;
+};
+
+Result<Sha256Digest> plan_identity(const Plan& p, Selections& selected) {
     Digest d;
     d.number(1);
     d.data(p.options);
@@ -337,7 +348,7 @@ Result<Sha256Digest> identity(const Plan& p) {
         d.number(static_cast<uint32_t>(src.profile));
     }
     d.number(p.volumes.size());
-    std::vector<std::set<uint32_t>> assigned(p.sources.size());
+    selected.pending.resize(p.sources.size());
     for (auto& v : p.volumes) {
         d.number(v.number);
         d.number(v.combine);
@@ -346,12 +357,19 @@ Result<Sha256Digest> identity(const Plan& p) {
             return bad("archive.selection");
         for (size_t i = 0; i < v.selections.size(); ++i) {
             auto& s = v.selections[i];
+            auto& assigned = selected.pending[i];
             for (auto n : s.items)
-                if (!assigned[i].insert(n).second)
+                if (!assigned.insert(n).second)
                     return bad("archive.overlap", n);
-            for (auto& [n, to] : s.duplicates)
-                if (!assigned[i].insert(n).second)
+            for (auto& [n, to] : s.duplicates) {
+                if (!assigned.insert(n).second)
                     return bad("archive.overlap", n);
+                if (to.first >= v.selections.size() ||
+                    !v.selections[to.first].items.contains(to.second))
+                    return bad("archive.duplicate", n);
+                selected.fingerprints.try_emplace({i, n});
+                selected.fingerprints.try_emplace(to);
+            }
             for (auto* list : {&s.folders, &s.items}) {
                 d.number(list->size());
                 for (auto n : *list)
@@ -369,9 +387,16 @@ Result<Sha256Digest> identity(const Plan& p) {
         return d.status.error();
     return d.h.digest();
 }
+} // namespace
+
+Result<Sha256Digest> identity(const Plan& p) {
+    Selections selected;
+    return plan_identity(p, selected);
+}
 
 Status Projection::build() {
-    auto id = identity(plan);
+    Selections selected;
+    auto id = plan_identity(plan, selected);
     if (!id.ok())
         return id.error();
     digest = id.take();
@@ -396,13 +421,16 @@ Status Projection::build() {
     items.resize(plan.sources.size());
     using Path = std::tuple<uint32_t, std::u16string, std::string>;
     std::map<Path, std::pair<uint32_t, std::set<size_t>>> paths;
-    std::map<std::pair<size_t, uint32_t>, std::string> known;
     for (size_t i = 0; i < plan.sources.size(); ++i) {
         auto& src = plan.sources[i];
         auto& s = volume.selections[i];
         std::map<uint32_t, const Folder*> by_id;
         for (auto& f : src.folders)
             by_id[f.nid] = &f;
+        for (const auto& part : plan.volumes)
+            for (auto n : part.selections[i].folders)
+                if (!by_id.contains(n))
+                    return bad("archive.parent", n);
         std::function<Status(uint32_t, unsigned)> include = [&](uint32_t n,
                                                                 unsigned depth) -> Status {
             if (folders[i].contains(n))
@@ -445,20 +473,20 @@ Status Projection::build() {
             if (!st.ok())
                 return st;
         }
-        size_t skipped = 0;
         uint64_t cursor = 0;
         for (size_t j = 0; j < src.items.size(); ++j) {
             auto entry = src.items.next(cursor);
             if (!entry.ok())
                 return entry.error();
-            auto& item = entry.value();
-            if (s.duplicates.contains(item.nid)) {
-                auto to = s.duplicates.at(item.nid);
-                if (s.items.contains(item.nid) || item.fingerprint.empty() || !known.contains(to) ||
-                    known.at(to) != item.fingerprint)
+            auto item = entry.take();
+            // The report counts selections across all volumes. Reconcile every NID in
+            // the same pass over the spillable list, before creating any work files.
+            selected.pending[i].erase(item.nid);
+            auto key = selected.fingerprints.find({i, item.nid});
+            if (key != selected.fingerprints.end()) {
+                if (!item.readable || item.associated || item.fingerprint.empty())
                     return bad("archive.duplicate", item.nid);
-                ++skipped;
-                continue;
+                key->second = std::move(item.fingerprint);
             }
             if (!s.items.contains(item.nid))
                 continue;
@@ -472,13 +500,20 @@ Status Projection::build() {
             origins[out] = {i, item.nid, item.parent};
             auto parent = folders[i].at(item.parent);
             manifest.items.push_back({out, parent, out, parent, item.associated});
-            if (!item.fingerprint.empty())
-                known[{i, item.nid}] = item.fingerprint;
         }
-        if (items[i].size() != s.items.size() || skipped != s.duplicates.size())
+        if (!selected.pending[i].empty() || items[i].size() != s.items.size())
             return bad("archive.selection", i);
         if (src.unsupported)
             manifest.coverage.push_back({0, 0, 0, msg::CoverageKind::kUnsupportedContent});
+    }
+    // The retained message can follow its duplicate, including in a later source.
+    for (const auto& part : plan.volumes) {
+        for (size_t i = 0; i < part.selections.size(); ++i) {
+            for (const auto& [n, to] : part.selections[i].duplicates) {
+                if (selected.fingerprints.at({i, n}) != selected.fingerprints.at(to))
+                    return bad("archive.duplicate", n);
+            }
+        }
     }
     if (manifest.folders.empty())
         return bad("archive.empty");
