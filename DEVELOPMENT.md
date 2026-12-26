@@ -1,821 +1,427 @@
-# Development guide
+# OST2PST development guide
 
-This guide consolidates the converter's M1–M7 plan and stable development contracts. It is
-intended for maintainers and their AI assistants. Read [AGENT.md](AGENT.md) first; no Trellis
-runtime, archived task history or private mailbox is required to build the public source.
-The user-facing scope, benchmark and license status are in [README.md](README.md).
+OST2PST reads a stable offline mailbox and builds a new Unicode PST. Conversion runs
+locally without Outlook, MAPI, an account or a network connection. It preserves
+available cached bytes, including opaque OLE and compressed RTF. It cannot fetch
+missing mail, synchronize changes or update an existing PST.
 
-### Building the converter as a library
+[1. Build](#build-and-packaging) · [2. Architecture](#architecture-and-integration) ·
+[3. Reader](#reading-and-planning) · [4. Writer](#pst-writer) · [5. Limits](#resource-limits) ·
+[6. Recovery](#staging-recovery-and-publication) · [7. CLI and GUI](#cli-and-wizard) ·
+[8. Verification](#verification)
 
-OST2PST owns the util, ndb, ltp, msg, writer and conversion layers, the CLI parser
-and the conversion event protocol. When included via CMake `add_subdirectory`,
-it provides `OST2PST::Converter` and the individual static libraries. Executables,
-the native wizard, audit tools and CTest registration belong to the top-level build.
-Call `ost2pst::cli::run_full` from a worker or `run_converter` from a CLI.
-Use the same MSVC runtime as the parent. Only the standalone build opts into the
-audited predecessor list. An embedded worker requires an exact binary match.
+## Build and packaging
 
-Make fixes and add engine regressions here. Exercise the standalone tests and
-the embedding application's integration tests before updating its submodule pin.
-Viewer and Store code stays in the embedding application.
+Use Windows x64, C++20 and the Visual Studio C++ tools. `scripts/dev.cmd` prefers
+VS 2022 with CMake 3.22+ and also supports VS 2026 with its bundled CMake.
+Set `VSCDEV_BAT` to override discovery. Use separate build directories per generator.
+Tests require Python 3.8+.
 
-For an exclusive synchronous Windows publication handle, flush writes and suspend
-all access while a `util::FileReader::duplicate_output` reader lives. It owns its
-read-only duplicate and shares the seek position. Call `msg::verify_generated_pst`
-on that reader with the expected byte count and an index budget. The returned
-census has passed NDB allocation, LTP, block reference and table checks. Reconcile
-items with the application ledger separately. Release the reader before renaming
-the candidate and recheck the source snapshot. Never reopen a candidate by name
-to bypass exclusivity.
-
-Full conversion records an extra manifest option only for the experimental mode.
-That mode uses `StagedAssemblyOptions::metadata_only`. The writer marks eligible
-leaf LTP values at PC and TC construction. Only records containing markers use
-private plan v2, which prefixes each marked leaf's block count with 1000001
-(one above the v1 maximum). Unmarked plans retain v1. Payloads and row matrices
-cannot enter the selective index. A zero sharing budget still disables all sharing.
-This keeps the existing options and unshared repair path available to callers.
-
-## 1. Goal and current scope
-
-Build a new Unicode PST from an offline OST, using standalone C++20 code with no Outlook,
-MAPI, account or network dependency. Outlook is an acceptance-test application, never a
-conversion dependency. All planned CLI converter milestones are complete. The optional native
-Windows conversion wizard is implemented as a separate frontend over the existing CLI worker.
-
-Supported decoding covers unencoded Unicode 4K-profile input and Unicode 512-byte-page
-structures; output uses the latter profile. ANSI, WIP and nonzero encoding are refused.
-There is no source write-back, synchronization, incremental update of an existing PST,
-protected-store decryption or recovery of data absent from the cache. Public API/ABI stability
-is not promised. RTF/OLE interpretation is outside the reader scope: preserve available bytes.
-
-## 2. Repository and build
-
-| Path | Responsibility |
-| --- | --- |
-| `include/ost2pst/{util,ndb,ltp,msg,writer}` | Public C++ interfaces |
-| `src/{util,ndb,ltp,msg,writer}` | Layer implementations and local internal helpers |
-| `src/cli` | `ost2pst`, `ostinfo`, read-only modes and full orchestration |
-| `src/gui` | Bounded protocol reducer, native process host, localization and wizard |
-| `resources/gui` | Native manifest/icon and generated language catalogs |
-| `tests/unit` | C++/Python regressions and process/recovery tests |
-| `tests/tools/generate_fixtures.py` | Synthetic NDB fixtures and public MS-PST examples |
-| `tests/tools` | Optional independent reference/content/API/export comparison tools |
-| `scripts` | Toolchain, layer checks and verification runners |
-
-Build for Windows x64 with Visual Studio 2022 C++ tools and CMake 3.22+ or with VS 2026
-and its bundled CMake. Use `scripts/dev.cmd` to enter the toolchain. It uses `vswhere`,
-prefers VS 2022 and accepts a `VSCDEV_BAT` override. Use a separate build directory per generator.
-Default tests require Python 3.8+. Use `-DBUILD_TESTING=OFF` for application-only builds.
-The programs use the standard C++ and Microsoft runtimes and Windows APIs.
-No third-party format library is required. See README for commands.
-
-Fixtures/golden JSON are generated in the CMake build tree at configuration. If fixture generator
-code changes, rerun CMake configuration before building/testing. Test directories may be generated
-outside the source checkout by setting `-B` to another directory. Public code contains no private
-binary fixtures. Keep outputs, sidecars, exports and third-party checkouts ignored and local.
-For C++ tests that need temporary files, use `test::temp_path` from `tests/unit/test_scratch.h`.
-It reserves a separate directory per process so parallel builds can safely reuse fixture names.
-
-## 3. Architecture and data flow
-
-```text
-cli -> msg -> ltp -> ndb -> util
-        |      ^
-        +-> writer -> ndb
-```
-
-| Layer | Owns | Boundary |
-| --- | --- | --- |
-| util | Explicit byte I/O, status/errors, CRC32, SHA-256, inflate, file identity, budgets/spools | No PST semantics |
-| ndb | Header/root, page/block trailers, allocation maps, BBT/NBT and data-block reads | No properties/folder/message semantics |
-| ltp | HN/BTH, data trees, PC/TC, subnode trees, Name-to-ID and supported queues | Exposes parsed values, not output bytes |
-| msg | Mailbox ownership/manifest, item extraction, recipients/attachments, coverage/outcomes | Produces content plans; does not allocate file bytes |
-| writer | HN/PC/TC emission, allocation, references, IDs, fresh store, staging and publication | Receives parsed values, never opens the source OST |
-| cli | Options, action selection, progress, orchestration, typed exits and reports | No duplicated format arithmetic |
-
-LTP still contains diagnostic folder walking in `ltp_read.cpp`; Messaging uses it alongside
-NBT `nidParent` attribution. This is known architectural debt, not permission for an unrelated
-refactor. Reuse `ltp::open_node` instead of reimplementing node/block classification.
-`scripts/check_layers.sh` enforces include direction and selected layout citations.
-
-Full conversion proceeds through stable source identity, bounded indices/NameID, mailbox manifest,
-destination ID reservation, per-item extraction/commit, folder/scaffold plans, streaming assembly,
-candidate reread, reports and publication. Source indices/folder values are released before
-assembly and candidate reread. No complete mailbox or PST-sized byte vector is retained.
-
-## 4. Milestones M1–M7
-
-M0 established explicit decoding primitives, CRC/signature/layout checks, CMake and small regressions.
-The following completed milestones remain maintenance boundaries rather than an open todo list.
-
-| Milestone | Implementation | Required evidence when changing it |
-| --- | --- | --- |
-| M1: NDB reader | Header/root policy, profile-specific pages/blocks, BBT/NBT traversal, block CRCs/signatures and allocation diagnostics | Synthetic normal/corrupt/truncated reads, truthful findings; compare enumeration with an independent reader on fixed private inputs |
-| M2: LTP reader | HN/HID, BTH, multi-block data trees, subnode trees, property/table contexts, Name-to-ID and supported internal structures | Boundary and malformed-context regressions, source-value/schema availability and explicit unsupported findings |
-| M3: Messaging inventory | Folder ownership, normal/FAI items, recipients, attachments, embedded/opaque content, source-gap/outcome accounting | Whole-tree inventory and ownership reconciliation; distinguish missing cache content from decoder failure |
-| M4: Empty PST writer | Fresh header/maps/trees, required store/folder/queue/template structures, PC/three-TC folders, IDs and NameID | Self-reader plus independent libpff, comparison with an immutable Outlook-generated blank oracle and actual Outlook open/restart |
-| M5: Content writer | Folder/message PCs and TCs, recipient/attachment schemas, HN/data emission, named identity remapping, EntryIDs and body bytes | Representative subset (historical target: at least 50 messages/5 attachments), full schema/value/payload checks and Outlook content/attachment observations |
-| M6: Full conversion | Stable mailbox manifest, transaction staging, bounded values/workspace, block sharing, resume, per-item isolation, internal reread and reporting | Full mapped content/reference/API/export comparisons; process interruption/recovery, resource measurement and Outlook acceptance |
-| M7: CLI robustness | Dry-run, verification, shared header refusal policy, strict numbers, Unicode paths, typed exits and deterministic truncation corpus | Exact diagnostics, side-effect protection, full CLI callers, corpus with timeouts/no crash/no false success and retained compatibility |
-
-The accepted M6 writer fixed a root-opening failure by preserving fixed allocation maps during
-growth. Reader/libpff success alone had missed this defect. M7 changed CLI policy rather than writer
-bytes. The original M7 local acceptance had 53 tests and twelve strict gate steps; the
-CLI-only public build had 52 default tests, with the external gate meta-test opt-in. Original acceptance and benchmark
-are historical evidence, not automatic acceptance of future revisions. The M7 synthetic truncation
-corpus ran 4,727 diagnostic invocations without crashes, timeouts or silent success. The GUI-enabled
-public build passed 57 tests, covering event/result agreement, real stop/resume and close interactions,
-failure propagation, nine languages at 100/150/200% DPI and live language switching. Default/event
-worker conversions on the frozen sample produced PST bytes identical to the accepted writer output.
-Native visual automation on one Windows host cannot establish compatibility with every theme or OS.
-
-## Native GUI maintenance
-
-Build with `OST2PST_BUILD_GUI=ON` on Windows. Use `OST2PST_STATIC_RUNTIME=ON` consistently across
-all MSVC targets for the portable package. Generated resources are checked in; application-only
-builds need neither Python nor a GUI framework. `scripts/package_gui.py` refuses existing outputs
-and packages the standalone `OST2PST.exe` with project documentation and license files. License and
-third-party notices are embedded in its resources. No arguments opens the wizard; arguments run
-the converter CLI using the normal console subsystem, including redirected streams and exit codes.
-The Windows 11 24H2 console allocation policy avoids creating a console on Explorer launch;
-the wizard detaches on older systems, which can briefly show a console. Updating the combined
-executable changes recovery's binary identity, including when only the UI changed. Exact audited
-predecessors are an explicit exception, as described in section 6; this is not version-string matching.
-For the separately packaged Store desktop app, see [the MSIX release guide on GitHub](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md).
-
-`src/gui/protocol.*` owns dependency-free JSON parsing, locale matching, quoting and the typed
-session reducer. `process_host.*` owns subprocesses/pipes and `wizard.*` renders snapshots.
-`src/cli/gui_events.*` emits opt-in `--events-json` full-mode/resume events. No format or writer
-layer imports Windows view types, and no format or durable staging schema changed for the GUI.
-
-Event v1 uses flushed UTF-8 JSONL stdout; human diagnostics use stderr. Every event has schema 1.
-Start declares protocol 1. Progress carries phase (identity/index/items/folders/assembly/verification/
-publication/published), nullable total and terminal/normal/fai/skipped counters. Skipped includes
-failed item outcomes. Only the items phase has a percentage. Typed error events carry input/operation
-scope, kind, field, offset, value and detail. Complete/0 or incomplete/3 results embed the exact
-published aggregate report. An input/verification failure with exit 3 is failed, not incomplete.
-Completed resume must also emit a terminal result. Presentation flags do not enter durable options.
-
-The parser rejects invalid UTF-8/JSON, duplicate keys, integer overflow and invalid surrogate pairs;
-limits are 1 MiB per event/report and 32 nested containers. The reducer checks phase/count monotonicity,
-count sums, denominator and exactly one start/terminal. A complete/incomplete GUI verdict requires
-matching terminal event, actual worker exit and decoded on-disk report. A PST file alone, truncated
-stream or stale/missing report never proves success. Avoid exposing mail subjects/body/names/payloads
-in progress events. Original diagnostics remain available in a read-only Details dialog.
-
-The native progress control initializes its range once and changes marquee style/timer only when
-its mode changes. Item snapshots update the position only when it changes; language refreshes must
-not restart the animation or reset the range. Unknown-length phases still use activity, not an
-invented overall percentage, and terminal results stop the animation.
-
-Launch passes the running module's absolute path from GetModuleFileNameW to CreateProcessW.
-The child runs the same executable with `--events-json`, tested Windows argv quoting and
-inherited-handle allowlisting. There is no worker file to find or extract.
-Drain stdout/stderr concurrently. Retain only the newest 256 KiB diagnostic tail with a visible
-truncation indication. At most one pending posted notification coalesces snapshots; errors/results
-remain retained. Workers live in an owned kill-on-close job, with no shell/PATH lookup. Stop only
-terminates the owned worker, retains recovery data and waits for exit plus both readers before
-another run. A finished terminal success wins a late Stop. Close confirmation must drain the worker.
-
-Ten embedded catalogs cover English, Simplified/Traditional Chinese, Japanese, French, Italian,
-Spanish, German, Korean and Brazilian Portuguese. At startup resolve ordered Windows preferred UI languages, not region
-or date settings; explicit Chinese script wins over region, and unsupported/failed detection falls
-back to English. More → Language lists autonyms and marks the current language. Switching immediately relocalizes
-the current page and validation without resetting entered paths, the active run, counts or result.
-Selection is process-local. Edit `resources/gui/catalogs.json`, run `scripts/generate_gui_strings.py`,
-then `--check`. Preserve key/placeholder parity. Do not hand-edit generated `strings.h`.
-
-The four native pages use system UI fonts for the selected language, standard file dialogs, keyboard traversal, a per-monitor DPI
-manifest, scaled fonts/reflow and Windows high-contrast colors. Result actions share one footer
-baseline. Existing outputs/reports are protected and reserved destination filenames are rejected.
-Keep implementation diagnostics behind Details; the main conversion flow uses formal short labels.
-The source page accepts a single dropped file or a file selected through the native dialog.
-Only the destination page has an editable path. Changing the source resets the destination.
-The More menu offers language selection and the GitHub link on every page. All four pages
-show the same localized MailArchive Pro card above the action footer. Two native links open
-the product website and Microsoft Store separately on activation. Use fixed Store campaign
-IDs (`ost2pst_app` in the wizard and `ost2pst_github` in the README). Never include paths,
-mailbox data, session identifiers or user identifiers in external links.
-
-Run `ctest -R gui_ --output-on-failure` after GUI changes. Protocol tests cover adversarial parsing,
-result reconciliation and real worker complete/incomplete/failure/resume paths. Native tests use
-synthetic sources, actual dialogs/controls, stop/resume/close races, failure injection, spaced/Unicode
-portable paths, unrelated CWD and all supported languages at 100/150/200% DPI. They save rendered captures
-and verify bounds, localized button fit, language switching and aligned result actions. The palette
-test seam exercises system-color code without changing the user's Windows theme. Review captures;
-automated checks do not prove every OS theme or human usability preference.
-
-When full-entry instrumentation changes, `scripts/verify_gui_equivalence.py` can run default and
-event modes on an authorized immutable source and compare PST bytes/reports against a separate
-accepted authority. Supply both identities explicitly. Keep private inputs and logs outside commits.
-No new Outlook operation is required for catalog/layout-only changes. Direct author review is not
-independent code review. Runtime imports/package sizes must be measured from the actual build.
-
-## 5. Format and coding contracts
-
-### Evidence and profile selection
-
-Use Microsoft's [MS-PST] and libpff's format notes (links in THIRD_PARTY_NOTICES). Obtain the
-documents locally before research, search a structure/field/heading and read its window. The
-libpff 4K notes contain Unknown/TODO fields; do not convert them into confirmed constants.
-Documented contracts, one-sample observations and hypotheses are distinct.
-
-Select layout by validated profile: 512-byte pages/64-byte block allocation for output Unicode
-PST; 4096-byte pages/512-byte allocation for supported 4K input. Do not transplant offsets or
-infer block populations from `bidNextB`. Do not infer output requirements from OST behavior.
-Actual Outlook output/oracle observations support writer compatibility policy, not universal
-reader restrictions. Fixed-map placement beyond normative details retains its single-sample
-inference provenance in `store.cpp` and the audit script.
-
-Before claiming “not in MS-PST”, “OST-only” or a measured layout constant, search both references
-by structure/field aliases and cite the section found. If silent, label it explicitly as inferred
-from one sample. Stop on impossible references, invented count units, heuristics to choose a field
-meaning or three failed attempts. Preserve a minimal case; suspect the decoder before the file.
-
-### C++ and errors
-
-- Decode every little-endian field explicitly through bounded byte helpers. Never overlay a file
-  buffer with a C++ struct using `reinterpret_cast`; padding/endianness are not format contracts.
-- Use fixed-width integers for format fields. Check lengths, addition/multiplication overflow,
-  recursion, references and allocation capacity before indexing or allocating.
-- Corrupt/unsupported data returns `Status`/`Result<T>` with absolute offset, record/field and
-  actual value when known. Never turn a failed child into a clean parent or suppress a finding.
-- Use `Result<T>::take()` for ownership transfer. `value()` returns const; `std::move` can copy.
-- Types `PascalCase`, functions/variables `snake_case`, constants `kName`, files `snake_case`.
-  `#pragma once`, explicit includes, no mutable globals or `using namespace std` in public headers.
-- Comments explain reasons and reference opened sources. Format touched C++ with `.clang-format`.
-  Build with `/W4 /permissive- /Zc:__cplusplus /utf-8`; keep changes within their owning layer.
-
-### Content and identity
-
-For freshly emitted items the message PC and its contents row share the final message
-flags and size. The attachment and associated bits follow the emitted objects and NID
-type (MS-PST 2.4.5–6, MS-OXCMSG 2.2.1.6, libpff mapi.h). Preserve other bits.
-Reserve a missing Integer32 message size before measuring the logical bytes of its
-external data blocks and descendants. Attachment size includes logical PC values with
-typed widths for inline fields, even when payload data is missing or empty. Count a
-rebuilt embedded message's subtree or the raw method-6 object bytes once in place
-of the eight-byte object descriptor. Project size, method, rendering position,
-short filename and any other matching column present in the Attachment Table schema
-from the object PC (excluding row bookkeeping and `0x3701`, narrowing `PtypBoolean`
-from four PC bytes to one TC byte).
-Preserve Unicode filenames and MIME types found only in the source row by copying
-them into the PC before measuring it. Keep a present empty cell distinct from
-a missing cell. Retain existing PC property types and never reinterpret String8
-bytes as Unicode. The MIME tag is documented in Microsoft's
-[PidTagAttachMimeTag reference](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagattachmimetag-canonical-property).
-These size calculations are writer policies
-measured with SCANPST 16.0.20625.20206 on synthetic fixtures. They do not establish
-universal size constraints for input OST or PST files.
-
-The two-item fixture in `pst_consistency_test.py` originally produced an attachment
-size of 0 and a message size of 131072. Repair of a disposable copy produced 12038
-and 36630. With the attachment size and flags corrected alone, the old message size
-still triggered a contents row mismatch. With both sizes updated, scanning a fresh
-copy produced no findings. The test also alters structural fields and recomputes
-CRCs so success cannot depend on catching a checksum error. The process test
-injects an AMap fault after assembly and checks refusal, absence of published output
-and a successful subsequent resume.
-
-Pre-publication validation additionally checks exact page and block occupancy for the
-writer's layout, dense row matrices and extracted attachment metadata. Read-only PST
-verification permits other reserved allocations and unused matrix slots. Neither path
-implements SCANPST's private recovery operations or establishes Outlook acceptance.
-
-Hierarchy rows copy optional Unicode container class (`0x3613001F`), Integer32
-replication flags (`0x0E380003`) and replication identity columns (`0x0E300102`,
-`0x0E330014`, `0x0E340102`) from child folders (MS-PST 2.4.4.3–4). Verification
-resolves the separate PC and TC value references and compares the copied fields for
-normal child folders. The `--metadata 8` synthetic fixture covers these fields, missing
-message size, standalone row filenames, stale long filenames and extra attachment
-columns (`0x370E001F`, `0x7FFE000B`), plus nested, empty and missing payloads. SCANPST
-16.0.20625.20206 reported no findings during the scan phase on the converted fixture.
-Changing only the folder name to 1024 UTF-16 code units (`--long-folder 8`) produced
-a hierarchy row warning in that scan even with byte-identical names. Verification
-compares both full names, including the final code unit. The cause of the SCANPST
-warning remains open.
-With `--metadata 10`, the extra 1024 and 5000 UTF-16 code unit subjects exercise
-a separate contents row warning (SCANPST repaired the 5000-unit TC subnode by sharing
-the PC subnode's `bidData` without truncating either copy). Preserve the full source
-strings. This observation does not establish a PST length limit or justify truncating
-the originals.
-
-### OLE attachment storage
-
-For method 6, keep `0x3701000D` as a PtypObject and copy its storage bytes without
-rendering them. [MS-PST 2.3.3.5](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/49457d57-820e-453d-bbc0-1d192a999814)
-defines the heap descriptor. Microsoft's [PidTagAttachDataObject](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagattachdataobject-canonical-property)
-describes the IStorage interface. A new local subnode of type `0x09` carries
-the opaque data. This type is inferred from one sample, not in MS-PST or libpff notes.
-It is a writer policy. Source extraction still follows the stored reference.
-
-Outlook 16.0.20625.20254 wrote two such subnodes for synthetic IStorage objects
-with 256-byte and 10,240-byte streams. The full storage lengths were 2,560 and
-11,776 bytes. In each case PR_ATTACH_SIZE also counted 32 bytes of PC metadata.
-With a generic LTP subnode, Outlook omitted the affected attachment from its collection
-and SCANPST reported invalid NIDType 31 and mismatched rows. Read-only PST verification
-reports that storage type as `attachment.ole_nid`. Pre-publication verification checks
-the generated type, payload length, logical size and row projections recursively.
-
-### Attachment consistency and storage experiment
-
-For top-level messages, `--verify` and pre-publication verification walk the
-Attachment Table RowIndex and match each local row ID to an attachment subnode
-(MS-PST 2.4.6.1.3). When their Unicode columns exist, compare short and long
-filenames and MIME types using presence, length and streamed SHA-256. A PC with
-a different string type is left alone. Pre-publication extraction additionally
-checks metadata recursively, including the reverse row-to-PC presence check.
-
-The default writer follows the documented heap placement. The runtime
-`--outlook-compatibility` option uses early LTP subnodes
-for projected Unicode attachment fields 0x3704, 0x3707 and 0x370E from 2048
-through 3580 bytes. This deliberately departs from MS-PST 2.3.3.3 and
-2.3.4.4.2. It is disabled by default.
-The experiment also reuses XBLOCKs for identical ordered physical leaf slots
-of attachment and attachment-table LTP subnodes within a top-level message.
-One stored XBLOCK contributes its child references once. Each SLENTRY adds a
-reference to that root (MS-PST 2.2.2.7.7.3.1). The cache retains up to 256
-roots per message and excludes XXBLOCKs. Pre-publication checks require matching
-data BIDs for these top-level projections of 2048 bytes or more. Missing
-sharing, including cache exhaustion, can therefore stop experimental conversion.
-
-Use a fresh output path. For a build with audit tools, run the optional
-integration test with an installed SCANPST that writes English logs.
+To include the wizard and audit tools, run these commands from the repository root in Command Prompt.
 
 ```bat
-python tests\tools\scanpst_attachments.py --build build --scanpst "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE" --messages 3
-python tests\tools\scanpst_attachments.py --build build --config Release --scanpst "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE" --messages 3 --ole-attachment
+scripts\dev.cmd cmake -S . -B build-dev -A x64 -DOST2PST_BUILD_GUI=ON ^
+  -DOST2PST_STATIC_RUNTIME=ON -DOST2PST_BUILD_AUDIT_TOOLS=ON -DBUILD_TESTING=ON
+scripts\dev.cmd cmake --build build-dev --config Release --parallel 4
+scripts\dev.cmd ctest --test-dir build-dev -C Release --output-on-failure
 ```
 
-Use `--config Release` for the Release configuration of a Visual Studio build.
-The script generates synthetic data, requests one scan without repair on a
-disposable copy, checks that the file did not change, and retains its log.
-The log is essential because clean and affected copies can return the same exit code.
-Three messages test ordinary MIME data. Use `--messages 19 --outlook-compatibility` for
-length boundaries, duplicate attachments and shared prefixes with unequal tails.
-SCANPST 16.0.20625.20232 warned on the default 19-message fixture despite equal
-values. The experimental 19-message output passed its first scan. Synthetic
-results do not establish the cause of an individual customer's warning.
+- The default top-level build produces the CLI and `ostinfo`. `BUILD_TESTING=OFF`
+  skips test registration. Rerun configuration after changing
+  `tests/tools/generate_fixtures.py` to regenerate fixtures and expected JSON.
+- For a release, align the executable version in `resources/gui/app.rc` with
+  `store/AppxManifest.xml`. Follow the [portable ZIP](README.md#build-the-gui-from-source)
+  and [Store MSIX](https://github.com/Hyper-Beast/OST2PST/blob/HEAD/store/README.md)
+  instructions. Use the static runtime throughout the portable build and fresh package paths.
+- Keep the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.txt)
+  with distributions. The optional libpff exporter patch retains its upstream license.
 
-### Conversation index compatibility experiment
+## Architecture and integration
 
-The synthetic `--conversation 9` input exercises PidTagConversationIndex
-(`0x00710102`, MS-PST 2.4.4.5.1) with 22-byte headers and five-byte response
-levels. Before publication the verifier compares presence, length and streamed
-SHA-256 of the two projections. Read-only verification also compares these values
-when the column is present. Neither operation is a complete Outlook check.
+Follow `cli → msg → ltp → ndb → util`. The additional write path is
+`msg → writer → ltp/ndb`. Keep shared interfaces in `include/ost2pst` and local
+helpers in the owning `src` directory. Keep headers self-contained and avoid mutable
+globals. Use `PascalCase` types, `snake_case` functions and variables, and `kName`
+constants. See [AGENT.md](AGENT.md) for contributor rules.
 
-The default writer follows MS-PST 2.3.3.3 and 2.3.4.4.2 for values through 3580
-bytes. On synthetic data, SCANPST 16.0.20625.20206 reported contents table
-mismatches for equal, separately allocated 2052, 2712 and 3577 byte indexes,
-including after repair. A 2047-byte control was clean. A 3582-byte case was
-flagged with independent blocks and clean when the same data block was shared.
+| Layer | Responsibility |
+| --- | --- |
+| `util` | Bounded byte I/O, checksums, inflation, file identity, memory and temporary storage |
+| `ndb` | Header, pages, blocks, allocation maps, block and node B-trees (BBT/NBT) |
+| `ltp` | Heaps, data and subnode trees, property contexts (PC), table contexts (TC), NameID |
+| `msg` | Folder ownership, message extraction, coverage, outcomes and content checks |
+| `writer` | Encode parsed values, allocate the new store, stage records and publish files. Never open the source OST here. |
+| `cli` | Parse options, coordinate conversion and archive operations, report errors and emit events |
+| `gui` | Validate worker events, manage the child process and render the wizard |
 
-The same runtime option changes heap placement for 2048–3580 byte conversation
-indexes. Both projections use LTP subnodes. Only explicitly marked metadata
-enters the bounded exact-byte comparison cache. The reference limit is unchanged.
-Pre-publication checks require matching data BIDs in this range. An exhausted
-cache can therefore stop publication. Use a fresh conversion and a new destination.
-Do not truncate either copy.
+Full conversion identifies the source, builds the manifest, reserves IDs and commits
+one outcome per item. It then stages folders and store structures, releases source
+indices, streams the candidate, reads it back and publishes the PST and reports.
 
-With `OST2PST_BUILD_AUDIT_TOOLS=ON`, use `PstRowCheck.exe copy.pst HEX_ROW_ID [HEX_ROW_ID ...]`
-on a closed copy of the PST corresponding to a SCANPST log. The tool reports PC
-property tags, byte lengths, storage form, subnode counts, parent folder metadata and
-PC-vs-TC tag/length/value mismatches for normal messages, FAI messages and normal
-folders. It prints selected numeric flags, sizes and counts. It reads the file
-locally without printing mail text, repairing files or contacting a server.
+### Embedding the converter
 
-For a SCANPST attachment warning, use
-`PstRowCheck.exe copy.pst --attachment HEX_MESSAGE_NID HEX_ROW_ID`.
-Resolve the row ID within that message only (MS-PST 2.4.6.1.3). This mode
-checks the row ID, counts, template columns and corresponding PC metadata.
-It skips attachment data (0x3701) and reports lengths and comparison outcomes
-without printing values or fingerprints. Exit 0 means the comparison ran.
-Read the differences, missing tags and structural flags separately. Matching
-metadata does not establish that an attachment is valid in Outlook.
+Use CMake `add_subdirectory`, link `OST2PST::Converter` and match the parent's MSVC
+runtime. Call `ost2pst::cli::run_full` from a worker or `ost2pst::cli::run_converter`
+from a CLI. The parent owns executables, UI and test registration. Run both projects'
+tests before updating the dependency pin. The public ABI can change.
 
-An existing committed item plan predating the metadata changes keeps its original
-item bytes on resume. A new output path is needed to regenerate every item.
+For an exclusive synchronous Windows output handle, flush it and suspend all access
+while `util::FileReader::duplicate_output` owns its read-only duplicate. Both handles
+share a seek position. Pass the reader, expected length and index budget to
+`msg::verify_generated_pst`. Reconcile the census with the caller's item ledger,
+release the reader and recheck the source before renaming. Preserve handle exclusivity.
 
-- Manifest creation requires complete indices and a validated NameID map; it does not inspect
-  every payload. Source-NID order fixes folder/normal/FAI output IDs before extraction. Failed
-  items leave reserved holes; later items must not be renumbered.
-- Source root becomes `Imported OST` below the output IPM subtree. Actual parents are retained;
-  missing owners/cycles/content beneath excluded searches fail planning. Never infer roles by name.
-- Named properties are GUID + numeric/string identity, not source NPID numbers. Deduplicate/sort
-  the immutable registry and register both PC values and TC schemas, including empty tables.
-  Preserve ordinary types; remap named columns/cells together. Dynamic output range is inclusive
-  `0x8000..0x8FFF` (4096 identities); ordinal starts at zero (MS-PST 2.4.2.2, 2.4.7).
-- Numeric named properties do not require a String Stream lookup; string identities do. GUID
-  availability is checked separately. NAMEID_GUID_NONE is the explicit no-GUID property set:
-  its index is zero, bytes are empty, and guid_resolved remains false. Accept it consistently in
-  manifest planning, PC values and TC schemas/cells; an unresolved nonzero GUID index still fails.
-  Duplicate/unresolved source identities fail honestly.
-- Regenerate PST object EntryIDs using the destination provider identity. Recipient address-book
-  EntryIDs are provider-defined source values and must be preserved rather than synthesized from row IDs.
-- Every source NBT entry gets a coverage record. Search exclusion, regenerated scaffold, unknown
-  internal structures and content are explicit. Recognizing a template does not prove equivalence.
-- CEB-set non-inline HNID zero is a present empty value; unset CEB is absence. Preserve that distinction.
-- All multi-valued TC types use an HNID, including arrays of fixed-size numeric values
-  (MS-PST 2.3.4.4.2). Apply the same rule in extraction, column layout and empty-cell emission.
-  Present-empty Attachment PC property 0x3701 retains its type and HNID zero; it must not disappear
-  merely because there are no payload bytes.
-- A tolerant BTH walk is not proof of complete extraction: skipped records, trailing partial records
-  or an early stop invalidate the owning PC/TC. Carry the reason into the item diagnostic and
-  terminal outcome; resource ceilings remain unsupported, malformed content remains corrupt.
-- PC writers split sorted records into leaves of at most 3580 bytes and index their first keys
-  (MS-PST 2.3.2.2/2.3.2.3, 2.6.2.1.2). Property count alone must not force one oversized allocation.
-- Terminal outcomes are unique and committed; source/committed/verified populations reconcile.
-  Source omissions, unsupported content, corrupt data and deliberate exclusions stay separate.
-  Available body/attachment/recursive object bytes are compared, not replaced by guessed content.
-- A present Recipient/Attachment Table with bidData zero is unreadable, not absent. Attachment
-  rows must name unique Attachment-type subnodes, and every enumerated Attachment object must
-  have a readable row. Missing/short/unreadable tables cannot establish an empty attachment
-  population. Retain object diagnostics and mark the item corrupt/incomplete rather than converting
-  a message after silently dropping its attachments.
-- Allocate and emit an Attachment Table whenever the content request supplies columns, even with
-  zero rows/objects. Preserve named identities through emission, assembly and reread, including in
-  embedded messages. Compare schemas, not just row/object counts.
+### Multi-volume archives
 
-Maintenance regressions for unreadable/missing Attachment Tables, valid no-GUID named properties
-and zero-row Attachment Table schemas cover item preparation, embedded-message reread, and
-default/event full conversion with a corrupt neighboring item. The historical M6 benchmark and
-Outlook observation in README predate these fixes. The later large-mailbox run completed with
-internal verification, but independent private-mailbox content comparison and renewed Outlook
-acceptance remain unrecorded. Source review was by the implementing assistant.
+The [archive API](include/ost2pst/archive.h) is library-only. The caller authorizes
+sources and destinations and lends one stable reader per synchronous visit.
 
-### Bounded processing
+- Identify items by ordered source ordinal and original NID. Validate selections across
+  all volumes before writing. Each duplicate needs a successfully converted retained
+  item in the same volume with an identical nonempty fingerprint, even if it occurs later.
+- Resume binds the ordered snapshots, plan, volume, destination, options and converter.
+  A changed plan requires a new workspace.
+- A non-null `measured` argument to `archive::write` requests size only. It may stage
+  and verify a candidate. For sealed or completed results, return the validated size
+  without publishing pending files or running cleanup. Pass `nullptr` to write.
 
-Engineering ceilings are not format layout constants or allocator/RSS guarantees. Full conversion
-selects a shared managed workspace from 10% of available physical RAM at startup, clamped to
-256 MiB..2 GiB (256 MiB on detection failure). Cooperative pressure checks, at most once per second
-on scratch writes, reduce the target when available RAM falls. A touched resident buffer then
-spills; the target can recover up to the original ceiling. Inactive buffers are not asynchronously
-evicted. These settings do not change persistent conversion identity or output geometry.
+## Reading and planning
 
-`util::Workspace` owns the shared pool. `SpillBuffer` pages, payload/property spools, table scratch,
-encoded record metadata, aggregate block references and writer block descriptors use it. Folder
-summaries/row-reference vectors and retained assembly graphs hold conservative reservations until
-their owning states are released. Deduplication lookup memory is reserved too: its capacity is
-reduced to fit, or its lookup is discarded under graph pressure; exact unshared output remains
-valid. Releasing an allocation/source owner returns its lease, rather than treating all bytes ever
-processed as still resident.
+### Format evidence and input profiles
 
-Scratch contents spill to exclusive delete-on-close files under the owned work directory. A
-spilled buffer uses at most one 64 KiB page cache if an allowance is available; zero-cache I/O is
-supported. Growth explicitly zeroes scratch file extensions. All reads/writes are checked, failures
-are sticky, and no error may turn into successful zero data. Sources keep scratch alive until
-staging has read them. Scratch files are not recovery authorities: only committed journal records
-are replayed. Existing flush/transaction ordering, source/binary binding and output protection stay
-in force. Low-memory operation trades extra temporary disk space and I/O for smaller resident caches.
+Check [MS-PST](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/)
+and the [libpff format notes](https://github.com/libyal/libpff/blob/main/documentation/Personal%20Folder%20File%20%28PFF%29%20format.asciidoc)
+by structure and field name before changing a layout. Cite the relevant section or
+heading beside the constant. Distinguish measured behavior from specification rules.
+If neither source documents a finding, label it “inferred from one sample, not in
+MS-PST or libpff notes”. Keep unknown fields unresolved until evidence supports a change.
 
-This is a managed-workspace allowance, **not a cap on process RSS**. Source/candidate BBT/NBT,
-manifest/outcome bookkeeping, transient parsed item graphs, allocator overhead, layout maps/pages,
-and fixed I/O/sort windows have separate bounds. In particular, source/candidate index accounting
-still caps at 8 GiB; item/folder extraction uses cumulative metadata accounting with conservative
-copy multipliers, at `max(512 MiB, selected workspace ceiling)`, capped at 2 GiB in automatic mode.
-Nested items share that extraction allowance. Very complex parsed content or retained graphs can
-still be refused as unsupported rather than growing memory without bounds. Read-only diagnostics
-use a separate 2 GiB accounting ceiling for `ost2pst --dry-run` and `--verify`. Do not describe any of these numbers as a strict
-whole-process memory guarantee.
+| Unicode profile | Page | Allocation unit | Block trailer | Maximum data per block |
+| --- | ---: | ---: | ---: | ---: |
+| Version 23, input and output | 512 B | 64 B | 16 B | 8,176 B |
+| Version 36, input only | 4,096 B | 512 B | 24 B | 65,512 B |
 
-Output retains 32 million physical blocks (including generated internal blocks), one million
-top-level nodes and private-record objects/blocks, and recursive depth 64. Full conversion derives
-the journal record allowance from the manifest's items + folders + scaffold, with a 100,000 minimum
-and one-million maximum; it no longer always refuses at 100,000 records. Streaming record encoding
-and bounded-window decoding replace the 32 MiB resident-record/1 GiB aggregate-encoded-metadata
-refusals in full mode. The unchanged private framing still has a DWORD metadata length. Contents
-row values are returned as bounded journal-backed sources, so the journal must outlive those rows.
-Legacy in-memory adapters keep their 32 MiB/1 GiB accounting limits. Collection, framing, recursion,
-source completeness and format checks remain enforced. A resource refusal must propagate as
-unsupported/incomplete, never corruption or success.
-The manifest bounds its NBT copy/destination mapping to one million entries. It reuses the census
-BBT, whose memory was already budgeted by the reader; it must not impose the former second 128 MiB
-BBT ceiling. This does not remove the source/candidate index workspace limit.
-Full-mode table construction uses paged cell/row-key arrays, 4096-key sorted runs with merge passes,
-scratch-backed heap allocations and a streamed row matrix. Heap block images are emitted one at a
-time; matrix output retains whole-row block geometry and zero padding. The one-million-row ceiling
-remains. Unicode HID block-index capacity is checked before allocating another heap block; spill
-must never introduce HID wraparound. Legacy table adapters retain the 512 MiB cumulative accounting
-ceiling. `writer.tc.workspace` refers to that accounting, not a corrupt source offset or RSS.
-`writer_tc_test` compares every emitted heap block and matrix byte against a resident reference
-under a 1 MiB shared cache, exercises external-sort boundaries and processes ~143 MiB of heap values
-which exceed the former 512 MiB copy accounting. It also retains the 69,621-row and explicit refusal
-regressions. `writer_streaming_test` compares complete PST bytes across descriptor paging boundaries.
-`writer_staged_plan_test` streams/rereads a 40 MiB row value through metadata windows no larger than
-8192 bytes; `workspace_test` covers shared limits, pressure shrink, ownership, zero-cache I/O and
-sticky read/write/resize failures. Full-process tests include a 64 KiB allowance plus the existing
-crash, flush, disk-full, candidate-read and idempotent-resume checks.
+- On a stable handle, check the common header before Unicode fields. Reject ANSI,
+  WIP version 37 and nonzero `bCryptMethod`. Validate CRCs, physical EOF and root page
+  geometry against the version. `SM` and `SO` indicate content. Count blocks via the BBT.
+- Decode fixed-width little-endian fields with bounded helpers. Check arithmetic,
+  lengths, references and recursion before allocation or indexing. Clear only the
+  reserved BID bit for BBT lookup. Preserve the internal-block bit.
+- For 4K input see [ndb/layout.h](include/ost2pst/ndb/layout.h). The observed BBT
+  field at +18 tracks uncompressed length. Keep +20 raw because its meaning remains
+  unresolved. Follow the NDB compression decision and validate zlib data when flagged.
+- Reject block size, ID, signature or CRC mismatches during conversion and mapped
+  comparison. Diagnostics may inspect damaged bytes but must report the findings.
+- Reuse `ltp::open_node`. A failed child, skipped BTH record, partial record or early
+  stop invalidates the owning context. Carry `Status`/`Result<T>` through every layer,
+  with field, value and absolute file offset where available. Distinguish inflated
+  offsets from file offsets. Use `take()` for ownership transfer. `value()` returns a const reference.
 
-The standalone extraction default remains 512 MiB; full mode selects the bounded allowance above.
-Explicit smaller budgets still refuse without an item plan. Diagnostics retain used/limit/requested
-bytes. The limit does not guarantee every possible item fits. No partial extraction is retried and
-content checks are not relaxed.
-`writer_item_plan_test` generates nested messages with 3,000 recipients and 16 fixed-value columns,
-and 300 recipients with 16 heap-backed 2 KiB columns. Both reproduce the old limit, succeed under
-the new default, and stage the same content digest as unspooled reference extraction. Existing
-tiny-budget, I/O-failure and neighboring-item isolation tests remain applicable.
+### Mailbox and identity
 
-Aggregate budgets target 100 GiB-class inputs: 100 GiB of full 8176-byte payload blocks needs about
-13.2 million external blocks, with additional capacity for partial blocks, heaps, tables and generated
-trees. File size alone cannot guarantee that block/node/metadata budgets fit. The ceilings do not
-preallocate memory; large stores may require several GiB of RAM. Writer block descriptors are at most
-40 bytes each and staged references use 24 bytes on x64. Full mode pages these descriptors; the
-writer also uses one fixed 4096-record working window. Its optional returned block-layout vector is
-omitted in full mode, and BBT leaf keys are supplied on demand. Legacy adapters retain their layout
-metadata for diagnostics/tests. Only generated internal blocks own byte vectors. Payloads remain streamed.
-This capacity model is not real-mailbox or Outlook acceptance at 100 GiB.
+1. Require complete indices and a validated NameID map. Use folder traversal and NBT
+   parent IDs to build the hierarchy below `Imported OST` in the IPM subtree. Reject
+   missing owners, cycles and content under excluded searches. Never infer roles by name.
+2. Record coverage for every NBT entry. Distinguish source gaps, excluded searches,
+   regenerated structures, unknown structures, unsupported content and corruption.
+   Reserve folder, normal and folder-associated information (FAI) IDs in source-NID
+   order before extraction. Failed items leave holes so later IDs remain stable.
+3. Build a sorted, immutable registry of named properties from PC values and TC schemas,
+   including empty tables. Key by GUID and numeric or string identity. Remap columns
+   and cells together into `0x8000–0x8FFF` with zero-based ordinals. Only string names
+   need the String Stream. `NAMEID_GUID_NONE` uses index zero and an empty GUID.
+   Reject unresolved nonzero GUIDs and ambiguous source identities.
+4. Regenerate store object **EntryIDs (D7)** with the destination provider UID and NID
+   (MS-PST 2.4.3.2). Preserve provider-defined recipient address-book EntryIDs.
 
-Assembly shares raw external blocks using CRC32 followed by exact bytes; CRC alone is insufficient.
-The default sharing index holds up to 524,288 entries; saturation emits unshared copies without
-data loss. Each logical reference remains represented; allocate another physical block before
-uint16 reference capacity is exhausted. Deterministic ordering preserves recovery behavior.
-Historical sample budget was <900 seconds and <1,000,000,000 bytes peak working set, measured for
-the whole conversion. Passing it does not establish arbitrary large-store capacity.
+## PST writer
 
-`writer_staged_plan_test` exercises more than one million distinct physical blocks through both
-unshared and saturated-sharing assembly. `writer_streaming_test --100gib` is an explicit, heavier
-capacity check: it generates and checksums 100 GiB of synthetic payload through the real writer,
-using a counting sink rather than allocating a 100 GiB disk file. It checks final 64-bit offsets,
-trailer/CRC/EOF and flush, but does not reopen a complete PST or exercise Outlook. Record measured
-time/peak memory separately from real-mailbox throughput; never advertise it as a conversion benchmark.
-The 100 GiB counting-sink run for this capacity fix passed with 13,132,851 external blocks,
-13,145,749 total blocks and a modeled EOF of 111,634,523,136 bytes: 192.375 seconds and
-1,490,092,032 bytes peak working set on the local Windows x64 Release build. The public suite
-passed 57/57. These numbers exclude source parsing, staging, disk payload I/O and complete-file
-reread. A subsequent real-mailbox report confirmed successful conversion of 26,119,315,456 source
-bytes into a 22,903,186,432-byte PST on an Intel Core Ultra 5 235U / 16 GB RAM / SSD machine:
-18,145 items completed, no skipped/failed items, and internal verification passed. Source, committed
-and output-verified counters agree. This successful run's elapsed time and peak memory were not
-saved in the supplied reports; the GUI Details log is memory-only and was closed. Independent
-content comparison and Outlook acceptance for this sample remain unrecorded. The earlier 2.635 GB
-benchmark machine was identified by the user as AMD Ryzen 8845HS / 32 GB RAM / SSD. Do not
-substitute failed-run or counting-sink timings for real conversion time. A later run on the same
-235U machine used a different source snapshot of 26,252,746,752 bytes and produced a
-22,983,689,216-byte PST. Its aggregate report records complete/0, internal verification passed,
-18,188/18,188 converted items, zero skipped/failed items, and identical source/committed/output-
-verified populations. The per-report timer was 1,532.2688041 seconds at 17,133,251.477647834
-source bytes/s; the whole-invocation diagnostic timer was 1,895.122 seconds. Peak working set was
-447,881,216 bytes. The two timers cover different scopes and the source snapshots are not identical.
-Independent content comparison and Outlook acceptance for this later run remain unrecorded.
+### Folder and message consistency
 
-A subsequent Intel Core i5-1245U / 32 GB RAM / SSD report for a 6,421,520,384-byte input returned
-incomplete/3: 9,226 converted items, two skipped unsupported, no failed items, and internal
-verification passed for a 4,289,012,736-byte output. The skipped items hit `data_tree.workspace`
-and `subset.cell_workspace` during extraction; increasing aggregate assembly/index capacity does
-not change per-item budgets. Their source populations are unknown, so preserved attachment-byte
-totals cannot establish full content preservation. Report time was 384.6360514 seconds before
-publication; whole-invocation diagnostic time was 448.493 seconds, with peak working set
-121,708,544 bytes in both records. The subsequent capacity fix is covered by synthetic regressions
-above. The user reports a later run on this i5-1245U machine finished without errors in roughly the
-same time. Its aggregate report has not yet been supplied, so do not assign the earlier partial
-run's PST size, counts, exact timing or memory peak to that successful retest. Content comparison
-and Outlook acceptance for the retest remain unrecorded.
+- Each folder PC and its hierarchy, contents and associated contents TCs share a
+  `nidIndex`. Copy the child name, optional container class `0x3613001F`, replication
+  flags `0x0E380003` and identity columns `0x0E300102`, `0x0E330014`, `0x0E340102`
+  to the parent row. Compare the resolved values across PC and TC.
+- Preserve hidden-count presence separately from zero. Carry nonzero
+  `PidTagPstHiddenCount` and `PidTagPstHiddenUnread` only when all normal items and
+  known read states survive, source totals match committed totals and signed bounds
+  and count relationships hold. Refuse nonzero hidden counts on filtered populations.
+- Synchronize message flags and size with the contents row. Derive attachment and
+  associated flags from emitted objects and NID type, preserving other bits. Reserve
+  a missing Integer32 size before measuring logical data blocks and descendants.
+- Split sorted PC records into leaves of at most 3,580 bytes and index their first
+  keys. Use HNIDs for every multi-valued TC type. A set cell-existence bit with
+  zero non-inline HNID means present and empty. A clear bit means absent.
 
-## 6. Staging, recovery and publication
+### Attachments and embedded messages
 
-Aggregate report schema 1 adds an optional `performance` object. `wall_seconds` uses the steady
-clock from full-conversion entry to report preparation after internal verification; it excludes
-final report flush/publication/cleanup. `peak_working_set_bytes` samples Windows process peak
-working set at the same boundary (null if unavailable). `throughput_bytes_per_second` is source
-size / elapsed seconds for fresh runs, null for resumed runs or a zero interval. `resumed` records
-the invocation mode and `scope` is `current_invocation_before_publication`. Numeric JSON uses the
-classic locale. Measurements are captured before sealing, never patched into a published file;
-ready/completed resume preserves original report bytes and metrics. Interrupted attempts are not
-added to later durations. GUI event reports carry the same object as the disk report. Equivalence
-checks omit performance when comparing separate invocations, but retain all content counters.
+A present recipient or attachment table with zero `bidData` is unreadable. Require
+a one-to-one match between local attachment row IDs and readable attachment subnodes.
+Treat missing rows or unreadable tables as incomplete extraction. Emit supplied
+columns even with zero rows. Apply the same rules inside embedded messages.
 
-The full converter creates `<output>.work` using a completely initialized private temporary
-directory and same-volume no-replace publication. Validate the original output leaf before Windows
-normalization removes trailing dots/spaces. Resolve and pin the canonical existing parent.
-Work-directory redirection, replaced files and inappropriate hard links are refused.
+- Preserve property types and full strings. Copy row-only Unicode filenames and
+  [MIME types](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagattachmimetag-canonical-property)
+  into the PC before sizing. Keep String8 bytes in their original type.
+- Project matching PC fields into table columns, including size, method and rendering
+  position. Exclude row bookkeeping and `0x3701`. Narrow a PC Boolean from four bytes
+  to one in the TC. Preserve the type and zero HNID of present-empty attachment data.
+- Include logical PC values at their typed widths in attachment size. Count an
+  embedded message subtree or raw method-6 storage once in place of its eight-byte
+  descriptor. These sizes reflect writer policy. Input values can differ.
+- For OLE method 6, follow the source reference and preserve `0x3701000D` as
+  [PtypObject](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/49457d57-820e-453d-bbc0-1d192a999814).
+  Copy the [IStorage bytes](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagattachdataobject-canonical-property)
+  into a local `0x09` subnode. This type is inferred from one sample, not in MS-PST
+  or libpff notes. Generic LTP subnodes can hide attachments in Outlook. Check
+  `attachment.ole_nid`, storage length, logical size and projected rows recursively.
 
-Identity binds stable source hash/size, profile, converter binary hash and normalized options plus
-destination/file identities. Validate all identities before recovery truncation. Unknown additional
-files and abandoned initialization directories remain untouched. Checksums detect damage, not
-hostile authenticated state changes.
+### Block sharing and Outlook compatibility
 
-Full-mode recovery has an exact SHA-256 allowlist in `src/cli/recovery_compatibility.h` for the
-distributed 1.1.1.0 portable and 1.1.2.0 portable/Store executable bytes. These share full-v1
-options, journal v1, OSTPLAN1 and outcome metadata v1. Library resume is strict by default;
-only `resume_ready` with the explicit caller policy permits these binary identities. Every
-other identity field must still match before any recovery mutation. Never rewrite the original
-manifest or its binding. Unknown/rebuilt executables remain refused.
+Default assembly checks CRC32 and then compares exact bytes. The sharing index
+defaults to 524,288 entries. On saturation emit separate copies. Account for every
+reference and allocate another block before the 16-bit reference count overflows.
 
-Nonzero `PidTagPstHiddenCount`/`PidTagPstHiddenUnread` are retained, rather than reclassified,
-only when the complete normal population and known read states are preserved and the source
-PC's total/unread counts equal the committed totals. Validate signed count bounds and hidden
-count relationships. MS-PST 2.4.4.4.1 defines the hierarchy values; 2.5.3.1 subtracts them from
-the total/unread values. Neither it nor libpff's folder/sub-messages notes provides a universal
-hidden-item classifier. Preserve presence separately from zero and copy values into parent rows.
-Filtered/inconsistent populations with nonzero counts remain an explicit refusal.
+The experimental `--outlook-compatibility` option changes placement and sharing.
+Use a fresh destination to regenerate all items. Repeat the option on resume.
 
-Before assembling a building predecessor workspace, validate replay and source folder summaries,
-then discard only the regenerated folder/scaffold suffix. Older committed parents may contain
-zero hidden counts for a child whose PC later caused the refusal. `discard_suffix` flushes the
-shortened journal before truncating/flushing its payload suffix; item records and their bytes
-are untouched. A crash at any boundary leaves a recoverable item prefix. Poison the session on
-any I/O failure. Sealed/published results are never regenerated.
+| Field | Experimental behavior |
+| --- | --- |
+| Conversation index `0x00710102` | Store both 2,048–3,580 byte projections in LTP subnodes and require matching data BIDs in that range. |
+| Unicode attachment fields `0x3704`, `0x3707`, `0x370E` | Use early subnodes for 2,048–3,580 bytes. Require matching data BIDs for top-level projections of at least 2,048 bytes. |
 
-Regression coverage includes nonzero folder PC/hierarchy round trips, changed population/count
-refusals, predecessor identity mismatches before mutation, discard I/O/power-loss tests and real
-process termination at all four discard boundaries. The optional
-`tests/tools/verify_hidden_count_recovery.py` uses `writer_cli_test`'s synthetic
-`writer_cli_hidden_source.pst` and archived executables supplied explicitly. Both saved releases
-passed five cases each (direct resume and four discard crashes): zero re-extracted items,
-unchanged manifests, byte-identical PSTs to a fresh conversion and idempotent completed resume.
-This is synthetic recovery evidence; independent private-mailbox content and Outlook acceptance
-for this change have not been performed. No customer mailbox is required for these regressions.
+This departs from the usual heap placement in MS-PST 2.3.3.3 and 2.3.4.4.2.
+`StagedAssemblyOptions::metadata_only` restricts sharing to marked metadata leaves.
+Exclude payloads and row matrices. A zero budget disables sharing. Within a message,
+reuse up to 256 attachment XBLOCK roots with identical ordered leaf slots. Exclude
+XXBLOCKs. Count child references once per stored XBLOCK and root references once per
+SLENTRY. Missing required sharing can stop publication even when bytes match.
 
-Journal data flush precedes record write/flush. Only a successful commit adds a terminal outcome.
-Rollback removes the active uncommitted suffix; a failed I/O poisons the session and requires
-recovery. Never roll back possibly committed data after a failed commit flush. Reads are bounded
-to each committed record; assembly read errors propagate.
+Compare projection presence, length and streamed SHA-256. SCANPST can warn on
+identical long folder names, subjects or conversation indexes. Preserve the full
+strings and investigate storage differences before drawing conclusions about length.
 
-`OSTPLAN1` encodes explicit little-endian private plan metadata/local block slots and recursive
-nodes; it is an application schema, not an OST/PST format. Only the scaffold supplies `rgnid`.
-Repeatable TC row sources keep stable IDs across passes. Output assembly remaps logical references
-and streams payloads from committed ranges. Publication keeps collision checks and reports/receipts
-consistent across interruptions; completion resume must not duplicate items or accept foreign files.
-Relevant interfaces: `staging_workspace.h`, `staging_journal.h`, `staged_plan.h`, `publication.h`.
+## Resource limits
 
-## 7. CLI contract
+### 5.1 Managed workspace
 
-Read-only preflight uses a stable handle: common header prefix/policy → CRC/EOF → NDB → LTP.
-ANSI/WIP must be identified from the common prefix before reading Unicode-only fields. Physical
-EOF must agree with the header. SM/SO is a content marker, not a page size. Preflight compares
-the validated root page geometry to the known Unicode format version (23 or 36).
-In each diagnostic pass, the block index takes ownership of the
-walker's contiguous entries without retaining a second copy. The 2 GiB accounting limit is charged
-on demand, including the allocation bitmap for the NDB pass. A fresh full conversion checks the
-destination volume for about 2.25 times the source size plus 16 MiB before hashing. The estimate
-is advisory in the wizard; the CLI requires an explicit override to proceed below it. Resume skips
-this initial estimate; all staging and publication I/O errors still propagate.
+`util::Workspace` starts with 10% of available RAM, clamped to 256 MiB–2 GiB.
+Detection failure selects 256 MiB. Scratch writes periodically reassess pressure.
+Touched buffers can spill and the target can recover up to the initial ceiling.
+Charge spools, table scratch, block descriptors, retained graphs and sharing lookups
+to their owners. Release reservations with the owner.
 
-Dry-run disables payload census and uses full-mode mailbox identity/coverage planning; output is
-optional/display-only. It writes no reports, directories or spools and tests no destination access.
-An uninitialized minimal blank NameID map can verify structurally but fail full-mode planning.
-Verification reports supported structural/context checks, unsupported structures and findings;
-it does not prove original content equivalence or Outlook acceptance.
+Use exclusive delete-on-close scratch files in the work directory. Zero new space
+on growth and propagate any I/O failure to later operations. Cache at most one
+64 KiB page per spilled buffer and support uncached I/O. Keep sources alive through
+staging and the journal alive while rows reference it.
 
-Folder conversion shares the full converter's index completeness check. A partial
-NBT can omit messages even when every remaining item reads successfully. Refuse
-before replacing any destination. The subset and subtree diagnostics can still
-show readable entries but must report index findings and exit 3.
+### 5.2 Streaming and capacity
 
-Conversion and mapped content comparison use strict block reads. A trailer size,
-identifier, signature or CRC mismatch prevents the block from entering a conversion.
-Keep typed failures independent of the display limit. A failed item read can produce
-a skipped item, while an unreadable folder prevents publication even on resume.
-Diagnostic scans may inspect damaged bytes but must preserve findings in the verdict.
+Stream payloads and page descriptors. Release reader state before assembly and
+verification. Merge 4,096-key runs for large tables, emit one heap block at a time,
+check HID capacity and preserve whole rows and zero padding at block boundaries.
+Avoid retaining a mailbox-sized byte vector or an extra block layout in full mode.
 
-Read-only modes reject conversion flags before opening inputs. Numeric options start with an
-ASCII digit, parse fully, fit the destination range and obey option-specific zero rules.
-NIDs are nonzero 32-bit values in decimal or `0x` hexadecimal. Padded decimal tokens stay decimal.
-Reject empty file arguments and conflicting diagnostic actions. Preserve Unicode path display.
-Usage, I/O, output and recovery failures exit 1. Unsupported input and explicit limits
-exit 2. Corruption, findings and incomplete conversion exit 3. Source-phase provenance must reach
-the CLI rather than guessing error classes from field names. An output's existence is not success.
+### 5.3 Accounting boundaries
 
-<a id="verification"></a>
-### Shared archive library in 1.2.7.0
+These implementation limits cover separate allocations. Measure peak process working
+set separately. Input size alone cannot predict whether a mailbox fits.
 
-The standalone wizard and CLI continue to use whole-mailbox conversion. Applications
-linking `OST2PST::Converter` can use the additional [archive API](include/ost2pst/archive.h).
-The caller owns the source catalog, selection policy, user authorization and destination
-confirmation. It lends one stable reader at a time through a synchronous visitor.
-The engine inspects ordered snapshots, records source-local identities, maps selected
-items into volumes and verifies each output. Metadata lists can share one spillable
-workspace. Selection sets and process memory must be measured separately.
+| Component | Limit or rule |
+| --- | --- |
+| BBT/NBT | 8 GiB index budget in full conversion, 2 GiB for read-only diagnostics. Transfer the walker's sorted entries and reuse the census BBT. |
+| Extraction | 512 MiB standalone default. Full mode uses the larger of 512 MiB and the workspace ceiling. Nested items share the allowance. |
+| Store and tables | 32 million physical blocks including internal blocks, one million top-level nodes, one million rows per table. |
+| Journal | Budget for items, folders and scaffold. Minimum 100,000 records, refuse above one million. |
+| Private plans | One million objects or blocks per record, depth 64 and a 32-bit metadata length. |
+| In-memory adapters | 32 MiB per metadata record, 1 GiB aggregate metadata and 512 MiB table accounting. Full mode streams these structures. |
 
-Before writing a volume, reconcile selected IDs across all volumes with the source
-metadata. Each duplicate must reference a retained item in the same volume, with a
-matching nonempty fingerprint. The retained item may occur later in the same source
-or in a later source. Both source ordinals and item IDs participate in the lookup.
+Report resource exhaustion as unsupported with used, requested and allowed bytes.
+Keep per-item failures distinct from global limits and output I/O errors.
 
-Resume requires the ordered input identities and matching plan, volume, destination,
-options and converter identity. Do not reuse a journal after changing the plan.
-The `archive_interrupt` regression exercises interruption and recovery with disk-backed
-metadata. The library adds no archive switches to the standalone executable.
+## Staging, recovery and publication
 
-Passing a non-null `measured` pointer to `archive::write` requests a size check.
-This can build and verify a staged candidate. On recovery it returns the size of
-the validated sealed or completed PST without publishing any remaining artifacts
-or running completion cleanup. Pass a null pointer for an actual write.
+The full converter uses `<output>.work`. The durable state lives in the manifest,
+committed journal, publication records and completion receipt. Scratch buffers
+can be discarded after their owners finish.
 
-## 8. Verification
+1. Validate the original destination leaf before Windows strips trailing
+   spaces or dots. Pin the canonical existing parent. Initialize privately and publish
+   the work directory on the same volume without replacement. Reject redirection,
+   substituted files and unsafe hard links. Leave unknown files and abandoned
+   initialization directories untouched.
+2. Before changing recovery state, check source hash and size, profile,
+   executable hash, normalized options and destination identities. Even a UI-only
+   rebuild changes binary identity. Presentation flags stay out of durable options.
+   Only compatibility mode adds `outlook_compatibility=metadata-v1`.
+3. Flush payload data before writing and flushing its journal record.
+   Count the terminal outcome only after commit. Roll back only the active uncommitted
+   suffix. An I/O failure invalidates the session. If commit flush fails, recover
+   before deciding whether the record is durable.
+4. Bound reads to committed ranges. `OSTPLAN1` is private little-endian
+   staging data. Unmarked records use v1. Only v2 uses the `1000001` marker before
+   a marked leaf block count. Keep repeatable TC row IDs stable, remap local block
+   slots at assembly and take `rgnid` only from the scaffold.
+5. Reread the candidate and reconcile committed counts and content.
+   Recheck source identity before sealing. Publish the PST, `.items.jsonl` and
+   `.report.json` with collision checks. Record completion durably before shrinking
+   journal and payload data. Resume must preserve sealed bytes, reject foreign
+   artifacts and finish interrupted publication without duplicating items.
 
-### Public regressions
+### Predecessor recovery
 
-Build/test commands are in README. Default CTest covers all application/layer/process tests and
-the synthetic truncation corpus without private samples or libpff. Generate a minimal failing test
-before a bug fix, run affected tests after it and run the full applicable batch at completion.
-The corpus tests original header prefixes, structural boundaries and deterministic seeded cuts
-with per-process timeouts and diagnostic exit codes. A repaired-header cut must actually remove
-referenced data; removing only free tail cannot be required to fail a structure check.
+Embedded workers require an exact binary match. Standalone full conversion can also
+accept the [audited executable hashes](src/cli/recovery_compatibility.h) via
+`resume_ready`. Never match by version string. Preserve the original manifest,
+digest binding, committed items and all other identity checks.
 
-Run layer checks with Git Bash/ripgrep, format changed code and use `git diff --check`. Never
-edit scripts during a running verification. Freeze scripts before batch commands. Retain one
-authoritative log per command/revision/input locally; avoid copied dumps and repeat full scans
-only when changed code, failure or new evidence makes prior results insufficient.
+For a predecessor still building, validate replay and source folder summaries before
+discarding only the folder and scaffold suffix. This lets parent rows pick up corrected
+child hidden counts. `discard_suffix` flushes the shortened journal before truncating
+and flushing the payload. Never regenerate sealed or published results.
+
+## CLI and wizard
+
+### Commands and outcomes
+
+See [CLI usage](README.md#cli-usage) for syntax and report fields. Keep exit codes
+consistent across callers. Use 0 for success, 1 for usage or operational failures,
+2 for unsupported input or limits, and 3 for corruption, findings or incomplete output.
+Preserve typed causes even when the diagnostic display limit is reached.
+
+- Reject empty paths and conflicting actions. Preserve Unicode paths. Parse numbers
+  fully and enforce each option's range. NIDs are nonzero 32-bit values in decimal
+  or `0x` hexadecimal. Leading zeros alone stay decimal.
+- `--dry-run` plans identity and coverage without payload census, destination probes
+  or writes. `--verify` checks supported structures. A structurally valid blank store
+  can still lack the NameID map required for conversion.
+- `--folder` defaults to 64 messages. Require complete indices and strict block
+  reads before replacing a destination, even with `--force`. Diagnostic subset and
+  subtree walks may show partial results but must report index findings and exit 3.
+- New full conversions refuse replacement and check for about 2.25 times source size
+  plus 16 MiB before hashing. `--allow-low-space` overrides this check for fresh runs.
+  Resume skips the estimate. A damaged item can yield an incomplete PST. An unreadable
+  hierarchy, failed candidate verification or output I/O error stops publication.
+- Schema 1 records invocation metrics before publication. Use locale-independent JSON.
+  Throughput is null on resume or zero elapsed time. Preserve sealed reports. Compare
+  content counters across runs separately from performance and whole-process timings.
+
+### Native GUI maintenance
+
+The GUI build opens the wizard when launched without arguments. Arguments select the CLI.
+Keep Windows controls in `src/gui/wizard.cpp` and process handling in `process_host.cpp`.
+
+- Launch the same absolute executable with `CreateProcessW`, Windows argument quoting,
+  an inherited-handle allowlist and an owned kill-on-close job. Drain both pipes
+  concurrently. Bound the diagnostic tail to 256 KiB and show truncation in Details.
+- `src/cli/gui_events.cpp` emits flushed UTF-8 JSONL to stdout for `--events-json`
+  full runs and resumes. Diagnostics go to stderr. Keep mail content out of events.
+  `src/gui/protocol.cpp` enforces schema/protocol 1, one start and one terminal result,
+  monotonic phases and counts, 1 MiB per event/report and 32 levels of nesting.
+  Once known, the total stays fixed. The skipped count includes failed items.
+  Reject invalid UTF-8, duplicate keys and integer overflow.
+- Accept `complete/0` or `incomplete/3` only when the terminal event, worker exit
+  and decoded disk report agree. A typed error followed by `failed/3` is a failure.
+  A completed resume also emits a result. A valid terminal result wins over late Stop.
+- Coalesce notifications without losing results. Stop affects only the owned worker
+  and preserves recovery data. Wait for worker exit and both readers before closing
+  or starting another run. Show percentages only for items with a known total.
+- Edit `resources/gui/catalogs.json`, run `python scripts\generate_gui_strings.py`
+  and repeat with `--check`. Keep placeholder parity. Use Windows UI language
+  preferences, prefer explicit Chinese script and fall back to English. Switching
+  languages preserves paths, run identity, progress and results. A new source resets
+  the destination. Store links use fixed campaign IDs (`ost2pst_app` in the wizard,
+  `ost2pst_github` in README). Keep user, path and session data out of links.
+
+<a id="8-verification"></a>
+
+## Verification
+
+Start a fix with a failing synthetic regression. Run affected tests first, then the
+full applicable suite from [section 1](#build-and-packaging). For example, to run
+the GUI tests alone, use `scripts\dev.cmd ctest --test-dir build-dev -C Release -R gui_ --output-on-failure`.
+Format touched C++ with `.clang-format`. Run `scripts/check_layers.sh` in Git Bash
+with ripgrep and review `git diff --check`.
+
+Reader and writer changes require independent content checks and a fresh Outlook
+test. For writer changes also review the [writer checklist](#writer-checklist-gate-3).
+
+Keep mail, local paths, credentials, private logs and comparison data out of Git.
+Use `test::temp_path` from `tests/unit/test_scratch.h` for parallel-safe C++ scratch
+files. Keep one local evidence set per revision, toolchain and input. Record skipped,
+failed and unverified checks separately. Keep verification scripts fixed during a run.
+
+| Change | Focused checks |
+| --- | --- |
+| Reader or CLI | `ndb_reader_test`, `ltp_findings_test`, `cli_read_only_test` and `truncation_cli_test`. A cut with a repaired header must remove referenced data to require failure. |
+| Message or writer | `conversion_regressions_test`, `pst_consistency_test`, `attachment_metadata_test` and `outlook_compatibility_test`. Cover missing tables, empty schemas, nested objects and damaged neighbors. |
+| Resources | `workspace_test`, `writer_tc_test`, `writer_item_plan_test`, `writer_staged_plan_test` and `writer_streaming_test`. Compare spilled and resident bytes. The optional `--100gib` run uses a counting sink. |
+| Recovery and archives | `full_conversion_process_test`, `writer_staging_process_test`, `writer_publication_test` and `archive_interrupt`. Exercise crashes, disk-full failures and repeated resume. Run `writer_cli_test` before `tests/tools/verify_hidden_count_recovery.py` to generate its synthetic input. |
+| Wizard | Review `build-dev/gui-evidence` for all locales at 100/150/200% DPI, high contrast, text fit and keyboard navigation. Test stop, resume, close and language changes. |
+
+For worker instrumentation changes, use `scripts/verify_gui_equivalence.py` to
+compare default and event-mode PST bytes and reports with an accepted reference.
+Layout or catalog changes alone need no new Outlook run.
 
 ### External automated acceptance (Gate 1)
 
-Reader/writer changes require independent evidence on a frozen authorized private input:
+Freeze an authorized source copy and record its SHA-256.
+Use the same snapshot for each revision. Reconcile folders, normal and FAI messages,
+recipients, attachments, embedded items and coverage. Verify every reference and
+compare PC values, TC schemas and cells, named identities and recursive payloads.
 
-1. Reconcile complete folder/item/FAI/recipient/attachment/embedded populations and coverage.
-2. Verify headers, all page/block CRCs/signatures, EOF, maps and every stored reference.
-3. Compare actual source/output PCs, TCs (including zero-row schemas), named identities and
-   recursive original values/payloads. Counts alone do not prove preservation.
-4. Read through independent libpff APIs and compare complete exported trees/bytes. Exporter
-   diagnostics are not silently ignored. The retained optional upstream exporter patch addresses
-   a specifically observed unfilled-member-buffer read; do not broadly allowlist errors.
-5. Measure whole-process time/peak working set separately from external comparison time; compare
-   old/new executables on the same snapshot if the live mailbox changed.
-
-`scripts/verify.sh` runs legacy build/self/empty/subset/external gates. `STRICT=1` fails missing
-prerequisites as NOT VERIFIED; default nonstrict mode may finish with missing evidence and must
-not be called complete acceptance. Inputs are supplied using `OST2PST_SAMPLE`, `ORACLE`,
-`LIBPFF`, `SUBSET_FOLDER`, `BUILD`, `CONFIG` and `LOGDIR`. `LIBPFF` expects separately built
-Windows libraries/tools under `third_party/libpff/vs2022/Release/x64` by default; the API probe
-compile uses upstream headers in that checkout. Blank oracle and mailbox stay read-only.
-The script owns its default outputs `$BUILD/m4-empty.pst` and `$BUILD/m5-subset.pst`.
-Replacing an existing custom `CANDIDATE` or `SUBSET_CANDIDATE` requires `OVERWRITE=1`.
-This flag never permits replacing the sample or oracle through an alias. A build configured
-with `BUILD_TESTING=OFF` leaves the unit test result at NOT VERIFIED.
-
-The Bash meta-test is opt-in via `OST2PST_EXTERNAL_GATE_TESTS=ON`, requires libpff/Git Bash and
-uses a build directory under the source checkout. It creates logs/synthetic outputs under `build`.
-It injects compile/early-exit/tree-count/prerequisite/collision faults into real gate runs.
-Only those injected nested runs omit the repeated truncation corpus and explicitly record unit
-scope NOT VERIFIED; the outer CTest and normal strict acceptance retain the full corpus.
-
-`scripts/verify_full.py --help` lists the explicit full-gate input/tool options. Public standalone
-tools are `tests/tools/verify_pst_refs.cpp`, `mapped_content_compare.cpp`,
-`libpff_fai_compare.py` and `compare_export_trees.py`. Configure with
-`-DOST2PST_BUILD_AUDIT_TOOLS=ON` to build `verify_pst_refs.exe` and `mapped_content_compare.exe`
-against matching project libraries. The libpff API probe uses its own headers/libs.
-The full gate also requires a source export baseline and its unmodified diagnostic log, created
-with the same independently built exporter. No such private baseline or external binary is bundled.
-Apply the optional exporter patch from the checkout root with
-`git apply tests/tools/libpff-export-member-read.patch` after obtaining the matching upstream
-source under `third_party/libpff`; upstream drift must be resolved rather than applying it blindly.
-Some unchanged diagnostic literals name the original `docs/reference` extracts; obtain the
-corresponding documents using THIRD_PARTY_NOTICES links instead of expecting bundled full texts.
+- `scripts/verify.sh` checks builds, empty stores and subsets. Set `OST2PST_SAMPLE`,
+  `ORACLE`, `SUBSET_FOLDER` and `LIBPFF`. Use `STRICT=1` so missing prerequisites
+  fail the run. The default subset checks require 50 messages and five attachments.
+  Custom `CANDIDATE` and `SUBSET_CANDIDATE` paths need `OVERWRITE=1` for replacement.
+  Never replace the source or blank oracle, including through aliases.
+- `python scripts\verify_full.py --help` lists full comparison inputs. Use
+  `verify_pst_refs`, `mapped_content_compare`, independent libpff reads and complete
+  export tree comparisons. Keep the baseline and unmodified diagnostic logs from
+  the same exporter. Investigate exporter errors individually.
+- `-DOST2PST_EXTERNAL_GATE_TESTS=ON` adds failure injection for the verification
+  script. It requires Git Bash, a separate libpff build and an in-tree build directory.
+  A partial run or `NOT VERIFIED` result cannot establish acceptance.
 
 ### Outlook acceptance (Gate 2)
 
-Test a separate copy of the verified candidate in Outlook and record pre-open hash, exact version,
-folder tree/counts, representative sender/recipients/date/body, opening attachments, embedded/OLE
-cases and restart/reopen. Outlook may rewrite the copy. Never open the immutable authority.
-No repair prompt, duplicate/orphan content or root-opening failure is acceptable. SCANPST output
-must be assessed rather than declared harmless without evidence. Local tests do not replace this
-gate. Existing one-version acceptance does not automatically cover changed writer code.
+Keep the verified PST immutable. Record its hash and the Office version. Open only a
+separate copy. Check folder counts, representative headers and bodies, attachments,
+embedded messages and OLE objects. Restart and reopen. Investigate repair prompts,
+missing or duplicated items and failures to open the root.
 
-### Free maps after Outlook writes
+Scan separate closed copies before and after Outlook writes. Inspect the complete
+SCANPST log even when the exit code looks familiar. Block reference warnings can
+appear after write-back. Compare the original BBT with the graph reachable from the
+new NBT. The cause remains unresolved.
 
-Keep the authoritative allocation bits and `cbAMapFree` in sync with the physical file.
-[MS-PST 2.2.2.7.5](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/9054ab04-2bc4-4e3d-a1af-f72cd46394a1)
-requires the periodic FMap pages and their checksums.
-[MS-PST 2.6.1](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/9d2083cf-fd37-4a0d-b61a-d2ef10a89a04)
-recommends leaving those pages unchanged after creation. The writer initializes all
-496 external FMap slots to `0xFF`, including slots covering future growth. This external
-fill is inferred from one sample, not in MS-PST or libpff notes. It matches an Outlook
-16.0.20625.20254 store created with synthetic attachments. Readers still use the AMaps.
+For a synthetic first scan with English logs, use the local SCANPST path.
 
-A PST that stored the final longest free runs and zeroed its unused FMap tail passed
-its initial scan. Outlook subsequently changed AMaps and allocated new regions while
-leaving every FMap unchanged. The stale bytes matched the offsets and both values in
-every SCANPST `csFree` diagnostic. Test a fresh, closed copy both before and after
-Outlook writes. Keep block reference findings separate and check them against the
-original BBT and the graph reachable from the new NBT.
+```bat
+python tests\tools\scanpst_attachments.py --build build-dev --config Release --scanpst "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE" --messages 3 --ole-attachment
+```
 
-### Writer trap checklist (Gate 3)
+Use `--messages 19 --outlook-compatibility` in place of the last two options to
+exercise placement boundaries. Inspect rows on a closed copy with
+`PstRowCheck.exe copy.pst HEX_ROW_ID` or
+`PstRowCheck.exe copy.pst --attachment HEX_MESSAGE_NID HEX_ROW_ID`. Attachment row
+IDs are local to the message. Exit 0 means the comparison ran. Read the differences.
 
-- Both header CRC ranges, `rgnid` seeds, NameID registration and TC named-column/cell remapping.
-- Required store/folder/receive/outgoing/template/queue structures; each folder's PC + three TCs
-  share nidIndex. Reconcile against an Outlook-generated blank, not a mutated template.
-- Allocation growth preserves AMap/PMap/FMap/FPMap, including deprecated fixed maps; BBT/NBT
-  traversal alone does not visit them (MS-PST 2.2.2.7.5/6, 2.6.1.1.2).
-- EOF backs advertised free regions, every stored reference resolves and cRef matches all uses.
-- Output blocks use 64-byte footprints; CRC excludes padding. Tested output HN policy keeps
-  nonfinal leaves at 8176 raw bytes and validates even heap offsets without fabricating allocations.
-- Separate object and recipient EntryIDs, presence vs absence, Row Matrix boundaries, named-table
-  schemas even when empty, required summary counts and explicit no-password store state.
-- Interruption/recovery boundaries, durable outcomes, foreign-output refusal and corrupt-neighbor
-  isolation continue to pass at CLI level; output I/O failure aborts instead of becoming an item skip.
+### Writer checklist (Gate 3)
 
-## 9. Development workflow and extension points
-
-Scope each change, identify its layer and smallest reproduction, obtain references before format
-changes, implement, run targeted checks, then full applicable gates. Review actual diff and failure
-propagation. Record exact revision/tool/input identity in private evidence and report what was not
-verified. Direct author review and independent code review are distinct; neither substitutes for
-Outlook observations. Keep logical commits and update these contracts with proven stable findings.
-
-For a GUI, reuse CLI/core behavior and structured outcomes; leave format decoding out of UI code.
-For broader input support, add profile-specific source-backed decode/refusal regressions before
-changing dispatch. For capacity increases, test budgets/overflow/recovery and measure real whole
-runs; do not infer large-store support from a small sample. For writer changes, renew Gates 1–3.
-Use a separate local evidence area and respect the project's currently unspecified license.
+- Compare the scaffold with an immutable Outlook-created blank store. Check both
+  header CRCs, `rgnid`, NameID, folder tables, receive and outgoing structures,
+  templates, queues and explicit no-password state.
+- Preserve AMap, PMap, FMap and FPMap during growth. B-tree traversal misses fixed
+  pages. Match physical EOF, allocation bits and `cbAMapFree`. Keep periodic
+  [FMap pages](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/9054ab04-2bc4-4e3d-a1af-f72cd46394a1)
+  and checksums. The writer fills all 496 external slots with `0xFF`, including future
+  growth. This fill is inferred from one sample, not in MS-PST or libpff notes.
+  Readers use AMaps. Diagnose stale free-map values separately from reference counts.
+- Check every `cRef`, block signature and CRC. Exclude padding from CRCs. Preserve
+  8,176-byte nonfinal heap leaves and even heap offsets. Enforce exact generated
+  occupancy and dense row matrices only for writer output. General read-only
+  verification permits other reserved allocations and unused slots.
+- Reconcile the source inventory, committed outcomes, reread objects and both
+  reports. Verify failure propagation through the CLI and recovery after interruption.
