@@ -331,8 +331,8 @@ Keep Windows controls in `src/gui/wizard.cpp` and process handling in `process_h
   and repeat with `--check`. Keep placeholder parity. Use Windows UI language
   preferences, prefer explicit Chinese script and fall back to English. Switching
   languages preserves paths, run identity, progress and results. A new source resets
-  the destination. Store links use fixed campaign IDs (`ost2pst_app` in the wizard,
-  `ost2pst_github` in README). Keep user, path and session data out of links.
+  the destination. The OpenMailStudio project and guide links open GitHub only on
+  user action. Keep campaign IDs, user data, paths and session data out of links.
 
 <a id="8-verification"></a>
 

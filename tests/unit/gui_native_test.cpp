@@ -205,18 +205,18 @@ void check_links(HWND w) {
               "native hyperlink target is readable");
         return item.szUrl;
     };
-    HWND promo = GetDlgItem(w, kMailArchivePro);
+    HWND promo = GetDlgItem(w, kOpenMailStudio);
     check(IsWindowVisible(GetDlgItem(w, kMore)), "More menu stays available on every page");
     check(promo && IsWindowVisible(promo), "promo stays visible on every page");
-    check(url(promo) == L"https://mailarchivepro.kirin.work/", "Pro website");
-    check(url(GetDlgItem(w, kProStore)) ==
-              L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app",
-          "Pro Store link");
-    for (int id : {kProStore, kProAuthor, kProViewer, kProDescription}) {
+    check(url(promo) == L"https://github.com/Hyper-Beast/OpenMailStudio", "OpenMailStudio project");
+    check(url(GetDlgItem(w, kViewerGuide)) ==
+              L"https://github.com/Hyper-Beast/OpenMailStudio/blob/main/docs/usage.md",
+          "OpenMailStudio user guide");
+    for (int id : {kViewerGuide, kPromoAuthor, kPromoViewer, kPromoDescription}) {
         auto child = GetDlgItem(w, id);
         check(IsWindowVisible(child) && !caption(child).empty(), "localized promotion content");
     }
-    const auto viewer = GetDlgItem(w, kProViewer);
+    const auto viewer = GetDlgItem(w, kPromoViewer);
     const auto headline = caption(viewer);
     check(headline.find(L"OST") != std::wstring::npos &&
               headline.find(L"PST") != std::wstring::npos,
@@ -568,13 +568,14 @@ int wmain(int argc, wchar_t** argv) {
                 check(ui.layout_valid(), "source layout");
                 check_links(w);
                 const Strings localized({lang});
-                check(caption(GetDlgItem(w, kMailArchivePro))
-                              .find(localized.format(Text::pro_site, L"MailArchive Pro 2.0")) !=
+                check(caption(GetDlgItem(w, kOpenMailStudio))
+                              .find(localized.format(Text::promo_site, L"OpenMailStudio")) !=
                           std::wstring::npos,
                       "website link includes its localized destination");
-                check(caption(GetDlgItem(w, kProStore)).find(localized.get(Text::pro_store)) !=
-                          std::wstring::npos,
-                      "store link includes its localized destination");
+                check(
+                    caption(GetDlgItem(w, kViewerGuide)).find(localized.get(Text::viewer_guide)) !=
+                        std::wstring::npos,
+                    "guide link includes its localized destination");
                 screenshot(w, root / (stem + "-source.bmp"));
                 check(GetNextDlgTabItem(w, nullptr, FALSE) == GetDlgItem(w, kBrowse) &&
                           LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == kBrowse,

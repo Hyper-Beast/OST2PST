@@ -17,9 +17,9 @@ and runs at the current user's privilege level. It needs to read the user-select
 mailbox and write a PST, sidecar reports and temporary/recovery files. It does not
 need administrator rights, a service or mailbox credentials.
 
-GitHub opens the project page. On each wizard page, selecting MailArchive Pro
-opens https://mailarchivepro.kirin.work/ in the browser. The separate Store link
-opens ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app
-with a fixed campaign ID for aggregate attribution. Links open only when selected
-and contain no user data. MailArchive Pro is a separate app by the same publisher
-and is optional for conversion.
+The GitHub menu item opens the OST2PST project page. On all four wizard pages,
+selecting OpenMailStudio opens https://github.com/Hyper-Beast/OpenMailStudio
+and selecting User guide opens the project's docs/usage.md on GitHub.
+Links open only when selected and contain no user data or campaign identifiers.
+OpenMailStudio is a separate free, open-source app by the same publisher.
+It is optional for conversion. Future maintenance will continue in OpenMailStudio.

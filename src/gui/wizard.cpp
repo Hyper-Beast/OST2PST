@@ -1,5 +1,4 @@
 #include "wizard.h"
-#include "ost2pst/util/conversion_space.h"
 
 #include <algorithm>
 #include <commctrl.h>
@@ -13,15 +12,17 @@
 #include <vector>
 #include <windowsx.h>
 
+#include "ost2pst/util/conversion_space.h"
+
 namespace ost2pst::gui {
 namespace {
 constexpr COLORREF kBackground = RGB(245, 247, 251), kInk = RGB(27, 40, 60),
                    kMuted = RGB(76, 92, 115), kAccent = RGB(39, 83, 194),
                    kLine = RGB(214, 222, 234), kTint = RGB(240, 245, 255);
 constexpr wchar_t kGithubUrl[] = L"https://github.com/Hyper-Beast/OST2PST";
-constexpr wchar_t kMailArchiveProUrl[] = L"https://mailarchivepro.kirin.work/";
-constexpr wchar_t kProStoreUrl[] =
-    L"ms-windows-store://pdp/?ProductId=9NF5LJNFHJBG&cid=ost2pst_app";
+constexpr wchar_t kOpenMailStudioUrl[] = L"https://github.com/Hyper-Beast/OpenMailStudio";
+constexpr wchar_t kViewerGuideUrl[] =
+    L"https://github.com/Hyper-Beast/OpenMailStudio/blob/main/docs/usage.md";
 constexpr COLORREF kPromoFill = RGB(245, 248, 252), kBadgeFill = RGB(232, 239, 251);
 constexpr COLORREF kViewerInk = RGB(0, 116, 79);
 constexpr COLORREF kMetricFill = RGB(247, 249, 253);
@@ -267,9 +268,9 @@ void Wizard::fonts() {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(body_font_), FALSE);
     if (heading_)
         SendMessageW(heading_, WM_SETFONT, reinterpret_cast<WPARAM>(title_font_), FALSE);
-    SendMessageW(mailarchive_pro_, WM_SETFONT, reinterpret_cast<WPARAM>(emphasis_font_), FALSE);
-    SendMessageW(pro_viewer_, WM_SETFONT, reinterpret_cast<WPARAM>(viewer_font_), FALSE);
-    for (auto child : {pro_author_, pro_description_})
+    SendMessageW(open_mail_studio_, WM_SETFONT, reinterpret_cast<WPARAM>(emphasis_font_), FALSE);
+    SendMessageW(promo_viewer_, WM_SETFONT, reinterpret_cast<WPARAM>(viewer_font_), FALSE);
+    for (auto child : {promo_author_, promo_description_})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     SendMessageW(compatibility_hint_, WM_SETFONT, reinterpret_cast<WPARAM>(small_font_), FALSE);
     for (auto h : stat_labels_)
@@ -321,11 +322,11 @@ void Wizard::build_controls() {
     INITCOMMONCONTROLSEX links{sizeof(links), ICC_LINK_CLASS};
     InitCommonControlsEx(&links);
     constexpr DWORD link_style = WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX;
-    mailarchive_pro_ = control(WC_LINK, L"", link_style, kMailArchivePro);
-    pro_author_ = control(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, kProAuthor);
-    pro_viewer_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kProViewer);
-    pro_description_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kProDescription);
-    pro_store_ = control(WC_LINK, L"", link_style, kProStore);
+    open_mail_studio_ = control(WC_LINK, L"", link_style, kOpenMailStudio);
+    promo_author_ = control(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, kPromoAuthor);
+    promo_viewer_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kPromoViewer);
+    promo_description_ = control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kPromoDescription);
+    viewer_guide_ = control(WC_LINK, L"", link_style, kViewerGuide);
     fonts();
     DragAcceptFiles(window_, TRUE);
 }
@@ -333,7 +334,7 @@ void Wizard::layout_promo(int width, int top, int height) {
     promo_box_ = {px(64), px(top), px(width - 64), px(top + height)};
     HDC dc = GetDC(window_);
     auto old = SelectObject(dc, small_font_);
-    const auto author = strings_.get(Text::pro_author);
+    const auto author = strings_.get(Text::promo_author);
     SIZE badge{};
     GetTextExtentPoint32W(dc, author.c_str(), static_cast<int>(author.size()), &badge);
     const auto link_size = [&](HWND link) {
@@ -341,9 +342,9 @@ void Wizard::layout_promo(int width, int top, int height) {
         SendMessageW(link, LM_GETIDEALSIZE, px(600), reinterpret_cast<LPARAM>(&size));
         return size;
     };
-    const auto site = link_size(mailarchive_pro_), store = link_size(pro_store_);
+    const auto site = link_size(open_mail_studio_), guide = link_size(viewer_guide_);
     const int x = promo_box_.left + px(52);
-    const int right = promo_box_.right - px(18) - store.cx;
+    const int right = promo_box_.right - px(18) - guide.cx;
     const int mid = (promo_box_.top + promo_box_.bottom) / 2;
     const int available = right - px(16) - x;
     const auto measure = [&](HWND child, int max_width) {
@@ -352,24 +353,24 @@ void Wizard::layout_promo(int width, int top, int height) {
         const auto copy = text(child);
         return DrawTextW(dc, copy.c_str(), -1, &rect, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
     };
-    // The store link shares the viewer row. Allow the description below it to use the full width.
+    // The guide link shares the viewer row. Allow the description below it to use the full width.
     const int description_width = promo_box_.right - px(18) - x;
-    const int viewer = std::max(measure(pro_viewer_, available), static_cast<int>(store.cy));
-    const int desc = measure(pro_description_, description_width);
+    const int viewer = std::max(measure(promo_viewer_, available), static_cast<int>(guide.cy));
+    const int desc = measure(promo_description_, description_width);
     SelectObject(dc, old);
     ReleaseDC(window_, dc);
     const int line = std::max(site.cy, badge.cy + px(4));
     const int gap = px(3);
     const int y = mid - (line + viewer + desc + 2 * gap) / 2;
-    MoveWindow(mailarchive_pro_, x, y + (line - site.cy) / 2, site.cx + px(3), site.cy, TRUE);
+    MoveWindow(open_mail_studio_, x, y + (line - site.cy) / 2, site.cx + px(3), site.cy, TRUE);
     const int left = x + site.cx + px(12);
     author_box_ = {left, y, left + badge.cx + px(18), y + line};
-    MoveWindow(pro_author_, left + px(8), y + (line - badge.cy) / 2, badge.cx + px(2), badge.cy,
+    MoveWindow(promo_author_, left + px(8), y + (line - badge.cy) / 2, badge.cx + px(2), badge.cy,
                TRUE);
     const int viewer_y = y + line + gap;
-    MoveWindow(pro_viewer_, x, viewer_y, available, viewer, TRUE);
-    MoveWindow(pro_description_, x, viewer_y + viewer + gap, description_width, desc, TRUE);
-    MoveWindow(pro_store_, right, viewer_y + (viewer - store.cy) / 2, store.cx + px(3), store.cy,
+    MoveWindow(promo_viewer_, x, viewer_y, available, viewer, TRUE);
+    MoveWindow(promo_description_, x, viewer_y + viewer + gap, description_width, desc, TRUE);
+    MoveWindow(viewer_guide_, right, viewer_y + (viewer - guide.cy) / 2, guide.cx + px(3), guide.cy,
                TRUE);
 }
 void Wizard::layout() {
@@ -466,15 +467,17 @@ void Wizard::page(bool focus) {
     show(more_, true);
     show(intro_, step_ == 0);
     caption(intro_, strings_.get(Text::source_intro));
-    for (auto child : {mailarchive_pro_, pro_author_, pro_viewer_, pro_description_, pro_store_})
+    for (auto child :
+         {open_mail_studio_, promo_author_, promo_viewer_, promo_description_, viewer_guide_})
         show(child, true);
-    caption(mailarchive_pro_, link_start(kMailArchiveProUrl) +
-                                  strings_.format(Text::pro_site, L"MailArchive Pro 2.0") +
-                                  L" ↗</a>");
-    caption(pro_author_, strings_.get(Text::pro_author));
-    caption(pro_viewer_, strings_.get(Text::pro_viewer));
-    caption(pro_description_, strings_.get(Text::pro_description));
-    caption(pro_store_, link_start(kProStoreUrl) + strings_.get(Text::pro_store) + L" ↗</a>");
+    caption(open_mail_studio_, link_start(kOpenMailStudioUrl) +
+                                   strings_.format(Text::promo_site, L"OpenMailStudio") +
+                                   L" ↗</a>");
+    caption(promo_author_, strings_.get(Text::promo_author));
+    caption(promo_viewer_, strings_.get(Text::promo_viewer));
+    caption(promo_description_, strings_.get(Text::promo_description));
+    caption(viewer_guide_,
+            link_start(kViewerGuideUrl) + strings_.get(Text::viewer_guide) + L" ↗</a>");
     caption(more_, strings_.get(Text::more) + L" ▾");
     for (const auto& pair : {std::pair{back_, Text::back},
                              {close_, Text::close},
@@ -723,12 +726,19 @@ void Wizard::start(bool resume) {
     if (!resume) {
         std::error_code ec;
         const auto bytes = std::filesystem::file_size(source_, ec);
-        if (ec) { set_note(Text::invalid_source); return; }
+        if (ec) {
+            set_note(Text::invalid_source);
+            return;
+        }
         auto checked = util::conversion_space(bytes, output_);
-        if (!checked.ok()) { set_note(Text::space_query); return; }
+        if (!checked.ok()) {
+            set_note(Text::space_query);
+            return;
+        }
         const auto room = checked.value();
         if (room.available < room.suggested) {
-            const auto warning = strings_.format(Text::low_space, byte_size(room.suggested), byte_size(room.available));
+            const auto warning = strings_.format(Text::low_space, byte_size(room.suggested),
+                                                 byte_size(room.available));
             if (MessageBoxW(window_, warning.c_str(), strings_.get(Text::app).c_str(),
                             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES)
                 return;
@@ -1190,12 +1200,12 @@ bool Wizard::layout_valid() const {
         if (r.left < 0 || r.top < 0 || r.right > client.right || r.bottom > client.bottom ||
             r.right <= r.left || r.bottom <= r.top)
             return false;
-        const bool promo = child == mailarchive_pro_ || child == pro_store_ ||
-                           child == pro_author_ || child == pro_viewer_ ||
-                           child == pro_description_;
+        const bool promo = child == open_mail_studio_ || child == viewer_guide_ ||
+                           child == promo_author_ || child == promo_viewer_ ||
+                           child == promo_description_;
         RECT overlap;
         if (promo) {
-            if (child == pro_author_)
+            if (child == promo_author_)
                 r = author_box_;
             if (r.left < promo_box_.left || r.right > promo_box_.right || r.top < promo_box_.top ||
                 r.bottom > promo_box_.bottom)
@@ -1207,7 +1217,7 @@ bool Wizard::layout_valid() const {
         } else if (IntersectRect(&overlap, &promo_box_, &r)) {
             return false;
         }
-        if (child == mailarchive_pro_ || child == pro_store_) {
+        if (child == open_mail_studio_ || child == viewer_guide_) {
             SIZE ideal{};
             if (!SendMessageW(child, LM_GETIDEALSIZE, r.right - r.left,
                               reinterpret_cast<LPARAM>(&ideal)) ||
@@ -1285,7 +1295,7 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
     case WM_NOTIFY: {
         const auto* notice = reinterpret_cast<const NMHDR*>(lp);
         if (notice->code == NM_CUSTOMDRAW &&
-            (notice->hwndFrom == mailarchive_pro_ || notice->hwndFrom == pro_store_) &&
+            (notice->hwndFrom == open_mail_studio_ || notice->hwndFrom == viewer_guide_) &&
             !high_contrast_) {
             const auto* draw = reinterpret_cast<const NMCUSTOMDRAW*>(lp);
             if (draw->dwDrawStage == CDDS_PREPAINT) {
@@ -1300,10 +1310,10 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
             return CDRF_DODEFAULT;
         }
         if (notice->code == NM_CLICK || notice->code == NM_RETURN) {
-            if (notice->hwndFrom == mailarchive_pro_)
-                open_path(kMailArchiveProUrl, Text::open_link_error);
-            else if (notice->hwndFrom == pro_store_)
-                open_path(kProStoreUrl, Text::open_link_error);
+            if (notice->hwndFrom == open_mail_studio_)
+                open_path(kOpenMailStudioUrl, Text::open_link_error);
+            else if (notice->hwndFrom == viewer_guide_)
+                open_path(kViewerGuideUrl, Text::open_link_error);
         }
         break;
     }
@@ -1344,14 +1354,14 @@ LRESULT Wizard::message(UINT m, WPARAM wp, LPARAM lp) {
                          : child == heading_ || value ? kInk
                                                       : kMuted);
         if (!high_contrast_ &&
-            (child == pro_author_ || child == pro_viewer_ || child == pro_description_ ||
-             child == pro_store_ || child == mailarchive_pro_)) {
-            if (child == pro_author_)
+            (child == promo_author_ || child == promo_viewer_ || child == promo_description_ ||
+             child == viewer_guide_ || child == open_mail_studio_)) {
+            if (child == promo_author_)
                 SetTextColor(dc, RGB(46, 77, 141));
-            else if (child == pro_viewer_)
+            else if (child == promo_viewer_)
                 SetTextColor(dc, kViewerInk);
-            SetBkColor(dc, child == pro_author_ ? kBadgeFill : kPromoFill);
-            SetDCBrushColor(dc, child == pro_author_ ? kBadgeFill : kPromoFill);
+            SetBkColor(dc, child == promo_author_ ? kBadgeFill : kPromoFill);
+            SetDCBrushColor(dc, child == promo_author_ ? kBadgeFill : kPromoFill);
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
         if (metric && !high_contrast_) {

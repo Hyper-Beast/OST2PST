@@ -18,12 +18,12 @@ enum ControlId {
     kResume,
     kMore,
     kGithub,
-    kMailArchivePro,
+    kOpenMailStudio,
     kCompatibility,
-    kProStore,
-    kProAuthor,
-    kProDescription,
-    kProViewer,
+    kViewerGuide,
+    kPromoAuthor,
+    kPromoDescription,
+    kPromoViewer,
     kFirstLanguage = 1000
 };
 class Wizard {
@@ -42,9 +42,9 @@ class Wizard {
          close_ = nullptr, details_ = nullptr, report_ = nullptr, folder_ = nullptr,
          resume_ = nullptr, heading_ = nullptr, label_ = nullptr, note_ = nullptr, phase_ = nullptr,
          progress_ = nullptr, processed_ = nullptr, elapsed_ = nullptr, location_ = nullptr,
-         more_ = nullptr, mailarchive_pro_ = nullptr, intro_ = nullptr;
-    HWND pro_store_ = nullptr, pro_author_ = nullptr, pro_viewer_ = nullptr,
-         pro_description_ = nullptr;
+         more_ = nullptr, open_mail_studio_ = nullptr, intro_ = nullptr;
+    HWND viewer_guide_ = nullptr, promo_author_ = nullptr, promo_viewer_ = nullptr,
+         promo_description_ = nullptr;
     RECT promo_box_{}, author_box_{};
     HWND compatibility_ = nullptr, compatibility_hint_ = nullptr;
     bool outlook_compatibility_ = false;
