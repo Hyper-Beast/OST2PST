@@ -16,6 +16,8 @@ Full conversions have no trial quotas or per-folder message caps.
 
 [Website](https://ost2pst.kirin.work/) · [User guide](https://ost2pst.kirin.work/how-to-convert/) · [CLI](#cli-usage) · [Troubleshooting](#validation-and-troubleshooting) · [Release notes](https://github.com/Hyper-Beast/OST2PST/releases)
 
+❤️ If OST2PST helped you, you can support ongoing work on OpenMailStudio through **[PayPal](https://paypal.me/KirinH93)** or **[Ko-fi](https://ko-fi.com/hyperbeast)**. Donations are optional.
+
 <a name="download-and-use-the-gui"></a>
 
 ## Quick Start
