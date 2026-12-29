@@ -11,6 +11,8 @@ Full conversions have no trial quotas or per-folder message caps.
 
 [Website](https://ost2pst.kirin.work/) · [User guide](https://ost2pst.kirin.work/how-to-convert/) · [CLI](#cli-usage) · [Troubleshooting](#validation-and-troubleshooting) · [Release notes](https://github.com/Hyper-Beast/OST2PST/releases)
 
+**Just need to read an OST or PST without Outlook?** [OpenMailStudio](https://github.com/Hyper-Beast/OpenMailStudio) is our free, open-source Windows viewer. Open a supported archive directly, search message bodies and save attachments without converting the mailbox first.
+
 <a name="download-and-use-the-gui"></a>
 
 ## Quick Start
@@ -26,9 +28,17 @@ Full conversions have no trial quotas or per-folder message caps.
 4. Check the result and [reports](#exit-codes-and-reports) for skipped or failed items
    before relying on the PST.
 
-**Lost access to the account?** You can [convert an orphaned OST](https://ost2pst.kirin.work/without-outlook/)
-if the file uses a [supported format](#features-and-scope). Conversion is limited to
-the data already cached in that file.
+### Can I convert an orphaned OST to PST without Outlook or my Exchange account?
+
+Yes. Use the [wizard](#quick-start) or [command line](#cli-usage) on a local copy in a
+[supported format](#features-and-scope). Only data already cached in the OST is available.
+See the [offline conversion guide](https://ost2pst.kirin.work/without-outlook/).
+
+### Is there a free export limit per folder?
+
+No. The wizard and CLI both support full conversion without a license key or message quota.
+Check [disk space](#wizard-settings-and-disk-space) before starting and review the
+[conversion report](#exit-codes-and-reports) for missing or unreadable items.
 
 ![OST2PST wizard with the option to select or drop an OST file](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/ost2pst-home-en.png)
 
@@ -155,16 +165,19 @@ content comparison and Outlook acceptance were not recorded for that run.
 
 <a name="free-ost-and-pst-viewer--mailarchive-pro-20"></a>
 
-## Optional OST and PST viewer
+<a name="optional-ost-and-pst-viewer"></a>
 
-[MailArchive Pro](https://mailarchivepro.kirin.work/) is a separate Windows app from the same
-developer. You can read and search an OST or PST for free without converting it.
-The free edition limits some export, attachment and AI operations.
+## Should I use OST2PST or OpenMailStudio?
 
-[Microsoft Store](https://apps.microsoft.com/detail/9NF5LJNFHJBG?cid=ost2pst_github) · [Preview](https://raw.githubusercontent.com/Hyper-Beast/OST2PST/HEAD/docs/images/mailarchive-pro-preview-en.png) · [Compare editions](https://mailarchivepro.kirin.work/pricing/) · [AI search demo](https://mailarchivepro.kirin.work/ai-mcp/#ai-demo)
+| What you want to do | Where to start |
+| --- | --- |
+| Convert a supported OST to a new Unicode PST with a small Windows wizard, automate conversion or verify a PST from the command line | [OST2PST quick start](#quick-start) and [CLI examples](#cli-usage) |
+| Read an orphaned OST, open an old PST backup, search several mailboxes or preview MSG and EML files without Outlook | [OpenMailStudio viewer and screenshots](https://github.com/Hyper-Beast/OpenMailStudio#readme) |
+| Extract attachments in bulk, export messages as PDF, EML or MSG, convert selected OST folders, or check, repair, split or merge PST files | [OpenMailStudio user guide](https://github.com/Hyper-Beast/OpenMailStudio/blob/main/docs/usage.md) |
 
-MailArchive Pro processes mail locally. If you connect an AI client, it may send
-message content to its provider under that client's settings and terms.
+Both applications run offline on Windows. OpenMailStudio is free and open source, with no trial expiration, paid upgrades or export quotas. File format and resource limits apply. Neither application can retrieve messages that were never cached in an OST. The conversion measurements above are for OST2PST.
+
+[Download OpenMailStudio](https://github.com/Hyper-Beast/OpenMailStudio/releases/latest) · [Supported formats and limitations](https://github.com/Hyper-Beast/OpenMailStudio#what-outlook-file-formats-are-supported)
 
 ## Build from source and test
 
